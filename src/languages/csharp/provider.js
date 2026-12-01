@@ -552,11 +552,21 @@ function createCsharpProvider({ load = () => editorCsharpLoad(), serverChanges =
    * @type {{ promise: Promise<ProbeAnswer>, deadlineAt: number, settled: ProbeAnswer|null, settledAt: number, timedOutAt: number|null }|null}
    */
   let wait = null;
-  const startWait = () => {
+  /**
+   * @param {{ expectReload?: () => void }|undefined} services the editor's services of the analysis that
+   *   starts this load. When the load ends with a yes they are told `expectReload()`: a warm-up
+   *   that ran during the load was answered by a server still loading, so it proves nothing about
+   *   the loaded projects, and the next caller queries run cold (one at a time, the long deadline).
+   */
+  const startWait = (services) => {
     const deadlineAt = clock.now() + deadlineMs;
     const promise = Promise.resolve().then(load)
       .catch((e) => /** @type {ProbeAnswer} */ ({ ok: false, reason: `the C# extension's server did not finish loading the projects (${e && /** @type {any} */ (e).message})` }))
-      .then((r) => { w.settled = r; w.settledAt = serverChanges(); return r; });
+      .then((r) => {
+        w.settled = r; w.settledAt = serverChanges();
+        if (r.ok && services && typeof services.expectReload === 'function') services.expectReload();
+        return r;
+      });
     /** @type {NonNullable<typeof wait>} */
     const w = { promise, deadlineAt, settled: null, settledAt: 0, timedOutAt: null };
     wait = w;
@@ -565,9 +575,10 @@ function createCsharpProvider({ load = () => editorCsharpLoad(), serverChanges =
   /**
    * @param {AbortSignal|undefined} signal
    * @param {import('../types').PrepareContext['report']} report told when this call waits on the load
+   * @param {{ expectReload?: () => void }|undefined} services reset when a load this call starts ends
    * @returns {Promise<ProbeAnswer>}
    */
-  async function askProbe(signal, report) {
+  async function askProbe(signal, report, services) {
     let w = wait;
     if (w && w.settled) {
       // Settled while no analysis waited: a yes is used while no state change came after it.
@@ -580,7 +591,7 @@ function createCsharpProvider({ load = () => editorCsharpLoad(), serverChanges =
       // it: its own `tracker.loaded` follows the events to the next "loaded" (S1).
       w = null;
     }
-    if (!w) w = startWait();
+    if (!w) w = startWait(services);
     const pending = w;
     const timedOut = () => { if (pending.timedOutAt === null) pending.timedOutAt = serverChanges(); };
     const left = w.deadlineAt - clock.now();
@@ -603,7 +614,7 @@ function createCsharpProvider({ load = () => editorCsharpLoad(), serverChanges =
     if (!ctx.hooks.services || !ctx.hooks.makeResolver) return prepareSyntactic(ctx);
     if (!ready()) {
       readyAt = null;
-      const answer = await askProbe(ctx.signal, ctx.report);
+      const answer = await askProbe(ctx.signal, ctx.report, /** @type {any} */ (ctx.hooks.services));
       require('../../engine/cancellation').throwIfCancelled(ctx.signal);
       lastProbeNo = answer.ok ? null : answer.reason;
       if (answer.ok) readyAt = serverChanges();

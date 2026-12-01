@@ -11,6 +11,11 @@
   a retry that answers clears it. Other unknown answers (a function passed as a value, a
   DI-built class, a property, a syntax-only search, a C# override or controller action with
   no call in the repository) stay as they were.
+- **C# caller searches no longer time out right after the projects load.** The warm-up could
+  be answered while the C# server was still loading its projects, which skipped the patient
+  first queries; the first real queries then ran with the short deadline and failed. Now,
+  when the C# project load ends (the first load, or a reload after a checkout or a project
+  file change), the first caller queries run one at a time with the long deadline again.
 
 ## 1.0.6 — 2026-11-17
 

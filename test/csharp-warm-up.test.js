@@ -11,6 +11,8 @@ const os = require('os');
 const path = require('path');
 const { withEnv, localResult, finding, CSHARP_SOURCE } = require('./extension-env');
 const { createFakeClock } = require('./fake-clock');
+const vscodeStub = require('./vscode-stub');
+const { createVscodeServices } = require('../src/session/services-vscode');
 const { createCsharpProvider, NO_HIERARCHY_NOTE } = require('../src/languages/csharp/provider');
 
 const flush = () => new Promise(setImmediate);
@@ -250,4 +252,50 @@ test('a wait that never reports its end is cleared when the analysis ends', asyn
     assert.ok(!/Waiting for/.test(env.view().message ?? ''), env.view().message);
     assert.ok(windowProgress(env)[0].settled);
   }, { changedSource: 'csharp' });
+});
+
+test('F2: a warm-up answered during the project load is undone when the load ends; the next caller queries run cold', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'csharp-warm-load-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'T.cs');
+  fs.writeFileSync(file, CSHARP_SOURCE);
+  const clock = createFakeClock();
+  let hang = false;
+  const vscode = {
+    Uri: vscodeStub.Uri,
+    Position: class { constructor(line, character) { Object.assign(this, { line, character }); } },
+    commands: { executeCommand: async (name) => {
+      if (hang) return new Promise(() => {});
+      return name === 'vscode.prepareCallHierarchy' ? [{}] : [];
+    } },
+  };
+  const services = createVscodeServices({ vscode, repoRoot: dir, clock });
+  const doc = { file, side: 'head' };
+  let endLoad;
+  const load = () => new Promise((resolve) => { endLoad = resolve; });
+  const provider = createCsharpProvider({ load, clock });
+  const ctx = { repo: dir, files: [], baseTexts: new Map(), headTexts: new Map(), changedRanges: {}, deletions: {}, warnings: [], unanalysable: new Map(), notAnalysedFiles: new Map(), report: () => {}, hooks: { services, makeResolver: () => ({}) }, unit: { component: 'pull request', projectRoot: '' }, syntacticSources: [] };
+
+  const preparing = provider.prepare(ctx);
+  await flush();
+  assert.equal(await services.warmUp(doc, WARM_AT), true, 'Roslyn answers while it is still loading');
+  assert.equal(services.isWarm(), true, 'warm during the load');
+  endLoad({ ok: true });
+  await preparing;
+  assert.equal(services.isWarm(), false, 'the load ended: that answer proved nothing about the loaded projects');
+
+  hang = true;
+  const order = [];
+  const settled = [];
+  const one = services.callerQuery(async (scope) => { order.push('one'); return scope.prepareCallHierarchy(doc, WARM_AT); }).catch((e) => { settled.push(['one', clock.now(), e.message]); });
+  const two = services.callerQuery(async () => { order.push('two'); }).then(() => settled.push(['two', clock.now()]));
+  await flush();
+  assert.deepEqual(order, ['one'], 'cold: one query at a time');
+  await clock.advance(5000);
+  assert.deepEqual(settled, [], 'not the 5 s deadline');
+  await clock.advance(55000);
+  await Promise.all([one, two]);
+  assert.equal(settled[0][0], 'one');
+  assert.equal(settled[0][1], 60000, 'the 60 s cold deadline');
+  assert.deepEqual(order, ['one', 'two']);
 });
