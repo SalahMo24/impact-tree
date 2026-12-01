@@ -324,7 +324,8 @@ function paired(base, head) {
   for (const h of head) if (!bk.has(h.key)) g(nameOf(h)).fresh.push(h);
   const rename = new Map();
   for (const { gone, fresh } of groups.values()) if (gone.length === 1 && fresh.length === 1) rename.set(fresh[0], gone[0].key);
-  return head.map((h) => (rename.has(h) ? { ...h, key: rename.get(h) } : h));
+  // `headKey`: the key at the head, which the semantic oracle at the head binds calls to.
+  return head.map((h) => (rename.has(h) ? { ...h, key: rename.get(h), headKey: h.key } : h));
 }
 
 /** Rows of one file from its two sides' members. @param {any} f @param {any[]} baseMembers @param {any[]} headMembers */
@@ -342,7 +343,7 @@ function rowsOf(f, baseMembers, headMembers) {
       || f.hunks.pureDeletions.some((/** @type {number} */ after) => h.startLine <= after && after + 1 <= h.endLine);
     // `header`: the oracle's header texts differ (oracle members only; a candidate gives none).
     const b = baseByKey.get(h.key);
-    if (touched) rows.push({ id: `${f.path}#${h.key}|changed`, line: `${f.path}:${h.startLine}`, kind: h.kind, header: h.header !== undefined && b.header !== h.header ? `${b.header} → ${h.header}` : null });
+    if (touched) rows.push({ id: `${f.path}#${h.key}|changed`, line: `${f.path}:${h.startLine}`, kind: h.kind, headKey: h.headKey || h.key, header: h.header !== undefined && b.header !== h.header ? `${b.header} → ${h.header}` : null });
   }
   return rows;
 }
@@ -1090,6 +1091,19 @@ function touchedLines(repo, pr) {
 }
 
 /**
+ * Whether a `base → head` header pair differs in what a caller sees. C-D6 gives no kind to the
+ * `async` keyword (`async-changed` follows the return type) nor to a constructor's `: this(…)` /
+ * `: base(…)` initializer (part of the body for a caller), so a header that differs only there
+ * is listed apart, not as unclassified.
+ * @param {string} pair
+ */
+function callerVisibleHeader(pair) {
+  const norm = (/** @type {string} */ h) => h.replace(/\)\s*:\s*(?:this|base)\s*\([\s\S]*$/, ')').replace(/\basync\s+/g, '').replace(/\s+/g, ' ').trim();
+  const [base, head] = pair.split(' → ');
+  return head === undefined || norm(base) !== norm(head);
+}
+
+/**
  * One PR's scores. `result`: the editor path's analysis at the head (checked out); `o` the
  * semantic oracle at the head; `rows` oracle (a)'s rows.
  * @param {string} repo @param {any} pr @param {any} result @param {any} o @param {any[]} rows
@@ -1135,7 +1149,7 @@ function scoreEditorPr(repo, pr, result, o, rows) {
   const ourIds = new Set(ours.map((r) => r.id));
   const P = {
     rows: { ours: ours.length, oracle: rows.length, tp: ours.filter((r) => oracleById.has(r.id)).length, extra: ours.filter((r) => !oracleById.has(r.id)).map((r) => r.id), missed: rows.filter((r) => !ourIds.has(r.id)).map((r) => r.id) },
-    headers: /** @type {string[]} */ ([]), unclassified: /** @type {string[]} */ ([]),
+    headers: /** @type {string[]} */ ([]), unclassified: /** @type {string[]} */ ([]), headerTextOnly: /** @type {string[]} */ ([]),
     tp: 0, exact: 0, fp: /** @type {string[]} */ ([]), sameArity: 0, may: 0, fn: 0, fnIncomplete: 0, fnOnIncomplete: /** @type {string[]} */ ([]), missesOnComplete: /** @type {string[]} */ ([]), outside: /** @type {string[]} */ ([]),
     labelledSites: 0, labelledWrong: /** @type {string[]} */ ([]), unlabelledMay: /** @type {string[]} */ ([]), byImpls: /** @type {Record<string, { sites: number, may: number }>} */ ({}),
     otherPart: /** @type {string[]} */ ([]), props: { sites: 0, hits: 0 }, notComputed: /** @type {string[]} */ ([]), removed: /** @type {string[]} */ ([]),
@@ -1149,7 +1163,10 @@ function scoreEditorPr(repo, pr, result, o, rows) {
     const kinds = (c.kinds || []).map((/** @type {any} */ k) => k.id);
     if (orow && orow.header) {
       P.headers.push(`${id} [${kinds}] ${orow.header}`);
-      if (!kinds.some((/** @type {string} */ k) => k !== 'body') || kinds.some((/** @type {string} */ k) => /unknown/.test(k))) P.unclassified.push(`${id} [${kinds}] ${orow.header}`);
+      const bodyOnly = !kinds.some((/** @type {string} */ k) => k !== 'body');
+      if (kinds.some((/** @type {string} */ k) => /unknown/.test(k))) P.unclassified.push(`${id} [${kinds}] ${orow.header}`);
+      else if (bodyOnly && callerVisibleHeader(orow.header)) P.unclassified.push(`${id} [${kinds}] ${orow.header}`);
+      else if (bodyOnly) P.headerTextOnly.push(`${id} [${kinds}] ${orow.header}`);
     }
     P.states[c.callerState] = (P.states[c.callerState] || 0) + 1;
     const reason = c.callersComplete ? '' : String(c.callersIncompleteReason || '');
@@ -1158,7 +1175,9 @@ function scoreEditorPr(repo, pr, result, o, rows) {
     const kind = orow ? orow.kind : null;
     const isProp = kind === 'property' || kind === 'indexer';
     if (!METHOD_KINDS.has(kind) && !isProp) { if ((c.callers || []).length) P.notComputed.push(`${id} (${kind || 'no oracle row'}): ${c.callers.length} caller(s)`); continue; }
-    const tk = `${c.relPath}|${c.key}`;
+    // The oracle at the head binds calls to the head's key; a J-D3-paired row keeps the base's.
+    const headKey = orow && orow.headKey ? orow.headKey : c.key;
+    const tk = `${c.relPath}|${headKey}`;
     const sameArityAnswer = /several overloads with the same number of arguments/.test(reason);
     const matched = new Set();
     let rowTp = 0;
@@ -1180,7 +1199,7 @@ function scoreEditorPr(repo, pr, result, o, rows) {
           P.byImpls[b].sites++; P.byImpls[b].may++;
           continue;
         }
-        if (over.some((e) => e.target === c.key)) { P.otherPart.push(`#${pr.number} ${id} <- ${where(file, s.start)} [the oracle's target is ${over.find((e) => e.target === c.key).targetFile}]`); continue; }
+        if (over.some((e) => e.target === headKey)) { P.otherPart.push(`#${pr.number} ${id} <- ${where(file, s.start)} [the oracle's target is ${over.find((e) => e.target === headKey).targetFile}]`); continue; }
         const name = String(c.key).replace(/[(<#].*$/s, '');
         if (sameArityAnswer && over.some((e) => String(e.target).replace(/[(<#].*$/s, '') === name)) { P.sameArity++; continue; }
         const bound = over.length ? `the oracle bound it to ${over.map((e) => `${e.targetFile}#${e.target} (${e.kind}${e.via ? `, via ${e.via}` : ''})`).join('; ')}` : 'the oracle bound nothing here';
@@ -1242,7 +1261,7 @@ async function editorMode(repo, corpus, tools, cacheName) {
   const killTimer = setTimeout(() => { console.error('overall deadline (15 min) hit: closing Roslyn'); process.exitCode = 1; cleanup().then(() => process.exit(1)); }, C7_RUN_DEADLINE_MS);
   const onSigint = () => { console.error('SIGINT: closing Roslyn'); cleanup().then(() => process.exit(130)); };
   process.on('SIGINT', onSigint);
-  const T = { rows: { ours: 0, oracle: 0, tp: 0 }, extra: /** @type {string[]} */ ([]), missed: /** @type {string[]} */ ([]), headers: /** @type {string[]} */ ([]), unclassified: /** @type {string[]} */ ([]),
+  const T = { rows: { ours: 0, oracle: 0, tp: 0 }, extra: /** @type {string[]} */ ([]), missed: /** @type {string[]} */ ([]), headers: /** @type {string[]} */ ([]), unclassified: /** @type {string[]} */ ([]), headerTextOnly: /** @type {string[]} */ ([]),
     tp: 0, exact: 0, fp: /** @type {string[]} */ ([]), sameArity: 0, may: 0, fn: 0, fnIncomplete: 0, fnOnIncomplete: /** @type {string[]} */ ([]), missesOnComplete: /** @type {string[]} */ ([]), outside: /** @type {string[]} */ ([]),
     labelledSites: 0, labelledWrong: /** @type {string[]} */ ([]), unlabelledMay: /** @type {string[]} */ ([]), byImpls: /** @type {Record<string, { sites: number, may: number }>} */ ({}),
     otherPart: /** @type {string[]} */ ([]), props: { sites: 0, hits: 0 }, notComputed: /** @type {string[]} */ ([]), removed: /** @type {string[]} */ ([]), fine: /** @type {string[]} */ ([]),
@@ -1307,7 +1326,7 @@ async function editorMode(repo, corpus, tools, cacheName) {
         const P = scoreEditorPr(repo, pr, r.result, o, rowsBy.get(pr.number) || []);
         T.rows.ours += P.rows.ours; T.rows.oracle += P.rows.oracle; T.rows.tp += P.rows.tp;
         T.extra.push(...P.rows.extra.map((x) => `#${pr.number} ${x}`)); T.missed.push(...P.rows.missed.map((x) => `#${pr.number} ${x}`));
-        T.headers.push(...P.headers.map((x) => `#${pr.number} ${x}`)); T.unclassified.push(...P.unclassified.map((x) => `#${pr.number} ${x}`));
+        T.headers.push(...P.headers.map((x) => `#${pr.number} ${x}`)); T.unclassified.push(...P.unclassified.map((x) => `#${pr.number} ${x}`)); T.headerTextOnly.push(...P.headerTextOnly.map((x) => `#${pr.number} ${x}`));
         T.tp += P.tp; T.exact += P.exact; T.fp.push(...P.fp); T.sameArity += P.sameArity; T.may += P.may; T.fn += P.fn; T.fnIncomplete += P.fnIncomplete; T.fnOnIncomplete.push(...P.fnOnIncomplete);
         T.missesOnComplete.push(...P.missesOnComplete); T.outside.push(...P.outside); T.labelledSites += P.labelledSites; T.labelledWrong.push(...P.labelledWrong); T.unlabelledMay.push(...P.unlabelledMay);
         for (const [b, v] of Object.entries(P.byImpls)) { T.byImpls[b] = T.byImpls[b] || { sites: 0, may: 0 }; T.byImpls[b].sites += v.sites; T.byImpls[b].may += v.may; }
@@ -1346,6 +1365,7 @@ async function editorMode(repo, corpus, tools, cacheName) {
   list('changed rows missed', T.missed);
   list('header changes (for a hand check)', T.headers);
   list('header changes not classified (must be 0)', T.unclassified);
+  list('header text changes with no caller-visible kind (async keyword, constructor initializer; C-D6)', T.headerTextOnly);
   list('false positives (direct; must be 0)', T.fp);
   list('misses on an incomplete answer', T.fnOnIncomplete);
   list('misses on a complete answer (must be 0)', T.missesOnComplete);
