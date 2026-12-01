@@ -193,3 +193,44 @@ test('after a checkout the language server is treated as loading again', () => w
   assert.equal(env.seen.reloads, 1);
   assert.deepEqual(env.seen.errors, []);
 }));
+
+// ---- a failed search needs attention (C7 F1) ---------------------------------------------
+
+const { searchFailedWithoutCallers } = require('../src/engine/caller-contract');
+const { needsAttention } = require('../src/views/changes/review-tree-model');
+const { classifyRowVerdict } = require('../src/views/changes/tree-row-models');
+
+// A body-only change, its flag set the way the engine sets it from the CallerState.
+const bodyOnly = (change) => ({ ...change, kinds: [{ id: 'body' }],
+  callersSearchFailed: searchFailedWithoutCallers({ state: change.callerState, callers: change.callers, complete: change.callersComplete, retryable: change.callersRetryable }) });
+
+test('F1: a retry that gives up leaves the failed search flagged and counted', () => withEnv(async (env) => {
+  const file = path.join(env.dir, 'a.ts');
+  env.hooks.localResult = (o) => localResult(o, { findings: [bodyOnly(timedOut('slow', file))] });
+  const wait = env.holds.warmUp.next();
+  await env.refresh();
+  await wait.reached;
+  wait.release(false);
+  await until(() => env.seen.log.some((m) => /did not answer within .* press Refresh/.test(m)), 'it gave up');
+  const [row] = await env.changeRows();
+  assert.equal(row.finding.callersSearchFailed, true);
+  assert.deepEqual([classifyRowVerdict(row).level, classifyRowVerdict(row).text], [1, 'caller search failed']);
+  assert.equal(needsAttention(row), true);
+  assert.match(env.view().message, /1 needs attention/);
+}));
+
+test('F1: a retry that answers clears the flag; nothing needs attention', () => withEnv(async (env) => {
+  const file = path.join(env.dir, 'a.ts');
+  env.hooks.localResult = (o, n) => localResult(o, { findings: [bodyOnly(n === 1 ? timedOut('slow', file) : answered('slow', file))] });
+  const wait = env.holds.warmUp.next();
+  await env.refresh();
+  await wait.reached;
+  assert.equal((await env.changeRows())[0].finding.callersSearchFailed, true, 'flagged before the retry');
+  wait.release(true);
+  await until(() => env.seen.log.some((m) => m.includes('caller retry: 0 search(es)')), 'the retry finished');
+  const [row] = await env.changeRows();
+  assert.equal(row.finding.callersSearchFailed, false);
+  assert.equal(classifyRowVerdict(row).level, 4);
+  assert.equal(needsAttention(row), false);
+  assert.match(env.view().message, /nothing needs attention/);
+}));

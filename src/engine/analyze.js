@@ -13,6 +13,7 @@ const { changedSymbolKeys } = require('./changed-symbols');
 const { seedRoots, nestedIds, blastRadius, buildTree } = require('./forest');
 const { readLineOfOffset, clearVirtualText } = require('./textpos');
 const { classifyCallSiteUpdates, classifyCallerUpdateState } = require('./call-sites');
+const { searchFailedWithoutCallers } = require('./caller-contract');
 const { mapLimit } = require('./concurrency');
 const { validateConcurrency, validateReachDepth } = require('./settings');
 const { throwIfCancelled, isAnalysisCancelled } = require('./cancellation');
@@ -541,9 +542,11 @@ async function analyze(repo, opts = {}) {
       report({ phase: 'resolve', component: comp, done: 0, total: changed.length });
       await mapLimit(changed, concurrency, async (c) => {
         let cs;
+        let threw = false;
         try {
           cs = await resolver.callerState(c.file, c.namePos, { isConstructor: c.isConstructor });
         } catch (e) {
+          threw = true;
           cs = { state: 'unknown', callers: [], complete: false, reason: (e && e.message) || 'caller resolution failed' };
           warnings.push(`caller resolution failed for ${c.label} (${c.relPath}): ${e && e.message}`);
         }
@@ -552,6 +555,9 @@ async function analyze(repo, opts = {}) {
         c.callersIncompleteReason = c.callersComplete ? null : cs.reason ?? null;
         // The language server did not answer in time: the editor retries these once it is up.
         c.callersRetryable = !c.callersComplete && cs.retryable === true;
+        // The search failed and found nothing: a caller retry that answers rebuilds the row
+        // from its own answer, so the flag clears with it.
+        c.callersSearchFailed = searchFailedWithoutCallers(cs, { threw });
         c.callers = cs.callers;
         for (const x of cs.callers) {
           x.callSiteUpdates = classifyCallSiteUpdates({

@@ -320,7 +320,7 @@ async function callerTargetsOf(extras, file, pos) {
  *    the list (a kept caller may be a copy with fewer call sites).
  * 4. `moreCallers`, when the language has one and every part was answered: its callers are
  *    added once each (tests left out without `withTests`), and its `incompleteReason` makes
- *    the answer incomplete.
+ *    the answer incomplete; its `emptyMayHideFailure` is carried onto that answer.
  * 5. Callers the server listed in documents that cannot be read (`HierarchyQuery.unreadable`,
  *    the main query's and the caller targets'), less those the language says are a
  *    server-side copy of Impact Tree's own base-side copy (`extras.ownCopy`), make the
@@ -425,11 +425,13 @@ async function applyCallerExtras(hierarchy, { extras, query, file, pos, withTest
   /** @type {string|null} */
   let incompleteReason = null;
   let lasting = true;
+  let emptyMayHideFailure = false;
   if (query && query.moreCallers) {
     const more = await query.moreCallers();
     if (isStale()) return { stale: true };
     incompleteReason = more.incompleteReason;
     if (incompleteReason && more.lasting !== true) lasting = false;
+    emptyMayHideFailure = !!incompleteReason && more.emptyMayHideFailure === true;
     added = more.callers.length;
     const have = new Set(out.map((c) => `${c.file}#${c.pos}`));
     for (const e of more.callers) {
@@ -440,7 +442,9 @@ async function applyCallerExtras(hierarchy, { extras, query, file, pos, withTest
   }
   if (unreadable.size && !(extras && extras.unreadableLasting === true)) lasting = false;
   const reason = [incompleteReason, unreadable.size ? unreadableReason(unreadable.size) : null].filter(Boolean).join('; ');
-  const answer = reason ? { callers: out, complete: false, reason } : { callers: out, complete: true };
+  const answer = reason
+    ? { callers: out, complete: false, reason, ...(emptyMayHideFailure ? { emptyMayHideFailure: true } : {}) }
+    : { callers: out, complete: true };
   return { stale: false, answer, ready, lasting: !!reason && lasting, explainedReason: null, dropped, added, targetsAsked };
 }
 

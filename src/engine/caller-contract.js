@@ -1,8 +1,9 @@
 // @ts-check
 'use strict';
 // The answer every caller resolver gives: the TypeScript language service, the editor's
-// call hierarchy, the syntactic PR index and the module-caller wrapper. Contracts only;
-// each adapter implements them its own way.
+// call hierarchy, the syntactic PR index and the module-caller wrapper. Contracts, each
+// adapter implementing them its own way, plus the one reading of a failed search
+// (`searchFailedWithoutCallers`) that both analyses apply.
 
 /**
  * One function or method that calls the queried symbol.
@@ -30,6 +31,9 @@
  * @property {string} [reason] Present whenever `complete` is false.
  * @property {boolean} [retryable] True when the search did not finish because the language
  *   server did not answer in time or was not ready; the same query may succeed later.
+ * @property {boolean} [emptyMayHideFailure] True when the language says an empty answer may
+ *   hide a failed query (C#'s empty-answer guard), so no caller found is not evidence that
+ *   none exists. Only on an incomplete answer.
  */
 
 /**
@@ -45,6 +49,7 @@
  * @property {boolean} complete
  * @property {string} [reason] Present whenever `complete` is false.
  * @property {boolean} [retryable] As in CallerAnswer.
+ * @property {boolean} [emptyMayHideFailure] As in CallerAnswer.
  */
 
 /**
@@ -72,4 +77,21 @@
  *   every call site of them was followed and none uses it.
  */
 
-module.exports = {};
+/**
+ * Whether a caller search failed and found no caller (C7 F1): the answer is `unknown` with
+ * no caller, and either the resolver threw (`threw`), the server did not answer in time or
+ * was still loading (`retryable`: after the editor's one caller retry, still unanswered),
+ * or the language marked the empty answer as possibly hiding a failed query
+ * (`emptyMayHideFailure`). An unknown answer for any other reason (a value use, a DI
+ * construction, a property, a syntax-only scope, not computed) is not a failed search, and
+ * an answer with callers never is. The tree counts such a change as needing attention.
+ * @param {{ state: string, callers: unknown[], complete: boolean, retryable?: boolean, emptyMayHideFailure?: boolean }} cs
+ * @param {{ threw?: boolean }} [options]
+ * @returns {boolean}
+ */
+function searchFailedWithoutCallers(cs, { threw = false } = {}) {
+  if (cs.state !== 'unknown' || cs.callers.length || cs.complete === true) return false;
+  return threw || cs.retryable === true || cs.emptyMayHideFailure === true;
+}
+
+module.exports = { searchFailedWithoutCallers };

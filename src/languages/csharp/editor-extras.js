@@ -413,7 +413,9 @@ function createCsharpEditorExtras({
           // An explicit implementation is never complete: its calls are its interface's.
           if (explicit && !reasons.length) reasons.push(NOT_INDEXED_REASON);
           if (!reasons.length) return { callers: d.rows, incompleteReason: null };
-          return { callers: d.rows, incompleteReason: reasons.join('; '), ...(d.transient || emptyGuard ? {} : { lasting: true }) };
+          // `emptyMayHideFailure` (C7 F1): the guard as a flag, so the engine need not read the reason.
+          return { callers: d.rows, incompleteReason: reasons.join('; '),
+            ...(d.transient || emptyGuard ? {} : { lasting: true }), ...(emptyGuard ? { emptyMayHideFailure: true } : {}) };
         },
       };
     },

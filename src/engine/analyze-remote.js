@@ -35,6 +35,7 @@ const analysedLanguageOf = (filePath) => {
 const { seedRoots, nestedIds } = require('./forest');
 const { registerVirtualText, readLineOfOffset } = require('./textpos');
 const { classifyCallSiteUpdates, classifyCallerUpdateState } = require('./call-sites');
+const { searchFailedWithoutCallers } = require('./caller-contract');
 const { mapLimit } = require('./concurrency');
 const { validateConcurrency, validateTierAMaxFiles, validateReachDepth } = require('./settings');
 const { walkTestReach, DEFAULT_REACH_BUDGET } = require('./test-reach');
@@ -320,6 +321,7 @@ async function analyzeRemote({
     c.callerState = cs.state;
     c.callersComplete = cs.complete === true;
     c.callersIncompleteReason = c.callersComplete ? null : cs.reason ?? null;
+    c.callersSearchFailed = searchFailedWithoutCallers(cs);
     c.callers = cs.callers;
     for (const x of c.callers) {
       x.callSiteUpdates = classifyCallSiteUpdates({

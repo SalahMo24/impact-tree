@@ -134,6 +134,19 @@ test('an empty answer for an implementing method is incomplete (the empty-answer
   const answer = await resolver.incomingWithStatus(LIB_FILE, IMPL_M);
   assert.equal(answer.complete, false);
   assert.ok(String(answer.reason).includes(EMPTY_ANSWER_REASON));
+  // C7 F1: the guard is a flag on the answer and on the CallerState, so the engine counts
+  // the search as failed without reading the reason.
+  assert.equal(answer.emptyMayHideFailure, true);
+  const cs = await resolver.callerState(LIB_FILE, IMPL_M);
+  assert.deepEqual([cs.state, cs.callers.length, cs.emptyMayHideFailure], ['unknown', 0, true]);
+  assert.equal(require('../src/engine/caller-contract').searchFailedWithoutCallers(cs), true);
+});
+
+test('F1: an implementing method with callers is incomplete through its interface, without the empty-answer flag', async () => {
+  const answers = new Map([[`${LIB_FILE}#${IMPL_M}`, [row(LIB_FILE, 'Impl.Use()', USE, [site(LIB, '{ M(1); }', 'M')])]], [`${LIB_FILE}#${IFOO_M}`, []]]);
+  const answer = await resolverWith(answers).resolver.incomingWithStatus(LIB_FILE, IMPL_M);
+  assert.equal(answer.complete, false);
+  assert.equal(answer.emptyMayHideFailure, undefined);
 });
 
 test('a plain method with callers is complete; without the index, an instance method is incomplete', async () => {

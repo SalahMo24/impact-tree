@@ -411,16 +411,21 @@ test('local analysis records whether each symbol\'s callers are complete', async
     git('init', '-q', '--initial-branch=main'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.com');
     write('tsconfig.json', JSON.stringify({ include: ['src'] }));
     write('.gitignore', 'node_modules\n');
-    write('src/a.ts', 'export function partial(n: number) { return n; }\nexport function whole(n: number) { return n; }\nexport function broken(n: number) { return n; }\n');
+    const names = ['partial', 'whole', 'broken', 'slow', 'guarded', 'valued', 'slowFound'];
+    write('src/a.ts', names.map((n) => `export function ${n}(n: number) { return n; }\n`).join(''));
     git('add', '-A'); git('commit', '-qm', 'base');
     fs.mkdirSync(path.join(repo, 'node_modules'));
     fs.symlinkSync(path.dirname(require.resolve('typescript/package.json')), path.join(repo, 'node_modules', 'typescript'));
-    write('src/a.ts', 'export function partial(n: number, m = 0) { return n; }\nexport function whole(n: number, m = 0) { return n; }\nexport function broken(n: number, m = 0) { return n; }\n');
+    write('src/a.ts', names.map((n) => `export function ${n}(n: number, m = 0) { return n; }\n`).join(''));
     const callers = [{ label: 'user', file: path.join(repo, 'src/b.ts'), pos: 0, test: false, sites: 0, callSites: [] }];
     const answers = {
       partial: { state: 'resolved', callers, complete: false, reason: 'command-bus callers unavailable' },
       whole: { state: 'resolved', callers, complete: true },
       broken: null,
+      slow: { state: 'unknown', callers: [], complete: false, reason: 'timed out', retryable: true },
+      guarded: { state: 'unknown', callers: [], complete: false, reason: 'an empty answer can hide a failed query', emptyMayHideFailure: true },
+      valued: { state: 'unknown', callers: [], complete: false, reason: 'referenced-as-value' },
+      slowFound: { state: 'resolved', callers, complete: false, reason: 'timed out', retryable: true },
     };
     const resolver = {
       callerState: async (file, pos) => {
@@ -437,6 +442,10 @@ test('local analysis records whether each symbol\'s callers are complete', async
     assert.deepEqual([of('whole').callerState, of('whole').callersComplete, of('whole').callersIncompleteReason], ['resolved', true, null]);
     assert.deepEqual([of('broken').callerState, of('broken').callersComplete, of('broken').callersIncompleteReason],
       ['unknown', false, 'language server crashed']);
+    // C7 F1: a search that failed (threw, unanswered, or an empty answer that may hide a
+    // failure) and found nothing is flagged; any other unknown, or one with callers, is not.
+    assert.deepEqual(Object.fromEntries(names.map((n) => [n, of(n).callersSearchFailed])),
+      { partial: false, whole: false, broken: true, slow: true, guarded: true, valued: false, slowFound: false });
   } finally { fs.rmSync(repo, { recursive: true, force: true }); }
 });
 

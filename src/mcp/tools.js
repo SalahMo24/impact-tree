@@ -220,6 +220,7 @@ function getChange(env, id) {
     tests: { state: c.testState, found: c.tests || [], incompleteReason: c.testReachIncompleteReason || null },
     impactPaths: env.paths[id] || null,
     complete: c.callersComplete === true, reasons: c.callersComplete ? [] : [c.callersIncompleteReason || 'callers may be missing'],
+    ...(c.callersSearchFailed === true ? { searchFailed: true } : {}),
   });
 }
 

@@ -163,8 +163,9 @@ function classifyRiskyVerdict(change, risky) {
 }
 
 /**
- * The verdict of a change whose signature and throws did not change: level 3 when it
- * reaches callers or they are unknown, 4 when nothing calls it.
+ * The verdict of a change whose signature and throws did not change: level 1 when its caller
+ * search failed and found nothing (`callersSearchFailed`, C7 F1), 3 when it reaches callers
+ * or they are unknown for another reason, 4 when nothing calls it.
  * @param {any} change
  * @returns {Verdict}
  */
@@ -172,6 +173,11 @@ function classifyBodyOnlyVerdict(change) {
   const callers = change.callers ?? [];
   const n = callers.length;
   const mayBeMissing = change.callersComplete === false;
+  // A failed search is not a quiet "unknown": nothing says the callers still work.
+  if (change.callersSearchFailed === true && n === 0) {
+    return { level: 1, text: 'caller search failed', unknown: true,
+      sentence: `Only the body changed, but the search for its callers failed: ${describeUnknownCallers(change)}. Refresh to search again, or check its callers by hand.` };
+  }
   // A finished search that found nothing is `none`; one that was cut short may have missed callers.
   if (!callersKnown(change) || (mayBeMissing && change.callerState === 'none')) {
     return { level: 3, text: change.callerState === 'di' ? 'DI-constructed' : 'callers unknown', unknown: true,
