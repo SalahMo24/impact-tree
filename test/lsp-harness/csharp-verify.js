@@ -10,6 +10,10 @@
  *   node test/lsp-harness/csharp-verify.js --signatures [--all-kinds] --repo <C# clone> --commit <sha>
  *   node test/lsp-harness/csharp-verify.js --kinds --repo <C# clone> --commit <sha> --prs <n,n,…>
  *   node test/lsp-harness/csharp-verify.js --fixture-keys [--write]
+ *   node test/lsp-harness/csharp-verify.js --prepare [--fetch] --repo <dedicated C# clone> [--prs <n,n,…>] [--corpus <json>]
+ *   node test/lsp-harness/csharp-verify.js --editor --repo <dedicated C# clone> [--prs <n,n,…>] [--corpus <json>]
+ *
+ * `--prepare` and `--editor` (C7): see "C7" below.
  *
  * `--fixture-keys`: pins the oracle's key function on constructs the test repositories lack
  * (extension blocks, checked operators and conversions, indexers, generic explicit
@@ -117,12 +121,11 @@ function ensureOracle(tools, hash) {
 
 /**
  * The oracle's answer, cached. `what` is a commit, or `{ list }` (`<commit>:<path>` lines).
- * @param {{ repo: string, tools: string, what: string | { list: string[] } }} o
+ * @param {{ repo: string, tools: string, what: string | { list: string[] }, name?: string }} o the cache file's repository name (default the folder's)
  * @returns {{ files: any[], cached: boolean, ms: number }}
  */
-function oracle({ repo, tools, what }) {
+function oracle({ repo, tools, what, name = path.basename(path.resolve(repo)) }) {
   const hash = toolHash();
-  const name = path.basename(path.resolve(repo));
   const cacheDir = path.join(tools, 'cache');
   let file;
   if (typeof what === 'string') {
@@ -331,12 +334,15 @@ function rowsOf(f, baseMembers, headMembers) {
   const head = f.status === 'D' ? [] : paired(base, headMembers);
   const baseKeys = new Set(base.map((m) => m.key));
   const headKeys = new Set(head.map((m) => m.key));
-  for (const b of base) if (!headKeys.has(b.key)) rows.push({ id: `${f.path}#${b.key}|removed`, line: `${f.oldPath}:${b.startLine} (base)` });
+  const baseByKey = new Map(base.map((m) => [m.key, m]));
+  for (const b of base) if (!headKeys.has(b.key)) rows.push({ id: `${f.path}#${b.key}|removed`, line: `${f.oldPath}:${b.startLine} (base)`, kind: b.kind });
   for (const h of head) {
-    if (!baseKeys.has(h.key)) { rows.push({ id: `${f.path}#${h.key}|added`, line: `${f.path}:${h.startLine}` }); continue; }
+    if (!baseKeys.has(h.key)) { rows.push({ id: `${f.path}#${h.key}|added`, line: `${f.path}:${h.startLine}`, kind: h.kind }); continue; }
     const touched = f.hunks.added.some((/** @type {number} */ l) => h.startLine <= l && l <= h.endLine)
       || f.hunks.pureDeletions.some((/** @type {number} */ after) => h.startLine <= after && after + 1 <= h.endLine);
-    if (touched) rows.push({ id: `${f.path}#${h.key}|changed`, line: `${f.path}:${h.startLine}` });
+    // `header`: the oracle's header texts differ (oracle members only; a candidate gives none).
+    const b = baseByKey.get(h.key);
+    if (touched) rows.push({ id: `${f.path}#${h.key}|changed`, line: `${f.path}:${h.startLine}`, kind: h.kind, header: h.header !== undefined && b.header !== h.header ? `${b.header} → ${h.header}` : null });
   }
   return rows;
 }
@@ -391,6 +397,39 @@ function prMode(repo, commit, numbers, outlineOf, tools) {
     for (const x of /** @type {string[]} */ (xs).slice(0, MAX_LISTED)) console.log(`  ${x}`);
   }
   return T.tp === T.ours && T.tp >= 0.98 * T.oracle;
+}
+
+/**
+ * Oracle (a)'s changed-member rows of each PR (`{ number, head, base }`, as `prMode` computes
+ * them over the oracle's members), with each row's member kind and, for a changed row, its
+ * header change (`base → head`, the oracle's header texts) or null.
+ * @param {string} repo @param {{ number: number, head: string, base: string }[]} prs @param {string} tools @param {string} [name]
+ * @returns {Map<number, any[]>}
+ */
+function oracleRowsOf(repo, prs, tools, name) {
+  const perPr = prs.map((pr) => ({ pr, files: changedFiles(repo, pr).map((f) => ({ ...f, hunks: hunksOf(repo, pr, f) })) }));
+  /** @type {string[]} */
+  const list = [];
+  for (const { pr, files } of perPr) {
+    for (const f of files) {
+      if (f.status !== 'A') list.push(`${pr.base}:${f.oldPath}`);
+      if (f.status !== 'D') list.push(`${pr.head}:${f.path}`);
+    }
+  }
+  const o = oracle({ repo, tools, what: { list: [...new Set(list)] }, ...(name ? { name } : {}) });
+  console.log(`oracle (a): ${o.files.length} file versions, ${o.cached ? 'cached' : 'computed'} in ${(o.ms / 1000).toFixed(1)} s`);
+  const oracleBy = new Map(o.files.map((f) => [`${f.commit}:${f.path}`, f.members]));
+  const out = new Map();
+  for (const { pr, files } of perPr) {
+    const rows = [];
+    for (const f of files) {
+      const b = f.status === 'A' ? [] : oracleBy.get(`${pr.base}:${f.oldPath}`) || [];
+      const h = f.status === 'D' ? [] : oracleBy.get(`${pr.head}:${f.path}`) || [];
+      rows.push(...rowsOf(f, b, h));
+    }
+    out.set(pr.number, rows);
+  }
+  return out;
 }
 
 // ---- 3. signatures (C2) ---------------------------------------------------------------------
@@ -605,45 +644,21 @@ function semanticCacheFor(tools, repo, commit) {
   return path.join(dir, found[0]);
 }
 
-/** @param {string} repo @param {string} commit @param {string} oracleFile @param {boolean} preview */
-function callersCheck(repo, commit, oracleFile, preview) {
-  const { createCsharpSyntacticIndex, WEB_IMPLICIT_USINGS } = require('../../src/languages/csharp/syntactic-index');
-  const { projectFacts, NOT_SOURCE_DIRS } = require('../../src/languages/csharp/provider');
-  const sha = git(repo, 'rev-parse', commit).trim();
-  const all = git(repo, 'ls-tree', '-r', '--name-only', sha).split('\n').filter(Boolean);
-  const csFiles = all.filter((p) => /\.cs$/.test(p) && !path.posix.dirname(p).split('/').some((d) => NOT_SOURCE_DIRS.has(d)));
-  const projects = all.filter((p) => /\.csproj$/i.test(p));
-  const t0 = Date.now();
-  const texts = readObjects(repo, [...csFiles, ...projects].map((p) => `${sha}:${p}`));
-  const readMs = Date.now() - t0;
-  const read = (/** @type {string} */ rel) => texts.get(`${sha}:${rel}`) ?? null;
-  const facts = projectFacts(projects, all, read);
-  const sources = csFiles.map((p) => ({ path: p, text: /** @type {string} */ (read(p)) })).filter((s) => s.text != null);
-  const t1 = Date.now();
-  const idx = createCsharpSyntacticIndex(sources, preview
-    ? { scope: 'the tree, as the preview', partial: true, implicitUsings: WEB_IMPLICIT_USINGS }
-    : { scope: 'the tree', projects, projectUsings: facts.usingsByProject, uiDirs: facts.uiDirs });
-  const buildMs = Date.now() - t1;
-  const o = JSON.parse(fs.readFileSync(oracleFile, 'utf8'));
-  if (o.commit && !sha.startsWith(String(o.commit).slice(0, 12)) && !String(o.commit).startsWith(sha.slice(0, 12))) {
-    console.error(`oracle commit ${o.commit} is not ${sha}`);
-    process.exit(2);
-  }
-  const lineOfSite = new Map();
-  /** @param {string} rel @param {number} off */
-  const lineAt = (rel, off) => {
-    if (!lineOfSite.has(rel)) lineOfSite.set(rel, lineIndex(/** @type {string} */ (read(rel))));
-    return lineOfSite.get(rel)(off);
-  };
-  // Oracle edges by site; direct ones by target.
-  const SITE_KINDS = new Set(['invocation', 'object-creation', 'initializer']);
+/**
+ * The semantic oracle's edges indexed for scoring (shared by the caller check and the editor
+ * mode): sites by target, direct and `via` edges by target, implementations and overrides
+ * (transitive) of each interface or virtual member by `file|key`, `via` edges by site and by
+ * the implementation they may run, property and indexer sites.
+ * @param {any} o the oracle's JSON
+ */
+function semanticIndexOf(o) {
+  const SITE_KINDS = CALL_SITE_KINDS;
   /** @type {Map<string, any>} */
   const oracleSites = new Map();
   /** @type {Map<string, any[]>} */
   const directByTarget = new Map();
   /** @type {Map<string, any[]>} */
   const viaByTarget = new Map();
-  // Implementations and overrides (transitive) of each interface or virtual member, by `file|key`.
   /** @type {Map<string, Set<string>>} */
   const implsOf = new Map();
   for (const i of o.interfaces || []) implsOf.set(`${i.file}|${i.member}`, new Set(i.implementations.map((/** @type {any} */ x) => `${x.file}|${x.key}`)));
@@ -689,6 +704,44 @@ function callersCheck(repo, commit, oracleFile, preview) {
     if (!into.has(tk)) into.set(tk, []);
     /** @type {any[]} */ (into.get(tk)).push(e);
   }
+  return { oracleSites, directByTarget, viaByTarget, implsOf, viaAtSite, viaByImpl, propSites };
+}
+
+/** The implementation-count bucket of a may-call site. @param {any[]} es the oracle's via edges there that may run the member */
+const implsBucket = (es) => { const n = es.length ? Number(es[0].implementations || es[0].overrides || 1) : 0; return !es.length ? 'none' : n <= 1 ? '1' : n <= 5 ? '2-5' : '6+'; };
+const CALL_SITE_KINDS = new Set(['invocation', 'object-creation', 'initializer']);
+
+/** @param {string} repo @param {string} commit @param {string} oracleFile @param {boolean} preview */
+function callersCheck(repo, commit, oracleFile, preview) {
+  const { createCsharpSyntacticIndex, WEB_IMPLICIT_USINGS } = require('../../src/languages/csharp/syntactic-index');
+  const { projectFacts, NOT_SOURCE_DIRS } = require('../../src/languages/csharp/provider');
+  const sha = git(repo, 'rev-parse', commit).trim();
+  const all = git(repo, 'ls-tree', '-r', '--name-only', sha).split('\n').filter(Boolean);
+  const csFiles = all.filter((p) => /\.cs$/.test(p) && !path.posix.dirname(p).split('/').some((d) => NOT_SOURCE_DIRS.has(d)));
+  const projects = all.filter((p) => /\.csproj$/i.test(p));
+  const t0 = Date.now();
+  const texts = readObjects(repo, [...csFiles, ...projects].map((p) => `${sha}:${p}`));
+  const readMs = Date.now() - t0;
+  const read = (/** @type {string} */ rel) => texts.get(`${sha}:${rel}`) ?? null;
+  const facts = projectFacts(projects, all, read);
+  const sources = csFiles.map((p) => ({ path: p, text: /** @type {string} */ (read(p)) })).filter((s) => s.text != null);
+  const t1 = Date.now();
+  const idx = createCsharpSyntacticIndex(sources, preview
+    ? { scope: 'the tree, as the preview', partial: true, implicitUsings: WEB_IMPLICIT_USINGS }
+    : { scope: 'the tree', projects, projectUsings: facts.usingsByProject, uiDirs: facts.uiDirs });
+  const buildMs = Date.now() - t1;
+  const o = JSON.parse(fs.readFileSync(oracleFile, 'utf8'));
+  if (o.commit && !sha.startsWith(String(o.commit).slice(0, 12)) && !String(o.commit).startsWith(sha.slice(0, 12))) {
+    console.error(`oracle commit ${o.commit} is not ${sha}`);
+    process.exit(2);
+  }
+  const lineOfSite = new Map();
+  /** @param {string} rel @param {number} off */
+  const lineAt = (rel, off) => {
+    if (!lineOfSite.has(rel)) lineOfSite.set(rel, lineIndex(/** @type {string} */ (read(rel))));
+    return lineOfSite.get(rel)(off);
+  };
+  const { oracleSites, directByTarget, viaByTarget, implsOf, viaAtSite, viaByImpl, propSites } = semanticIndexOf(o);
   const t2 = Date.now();
   let targets = 0;
   let complete = 0;
@@ -774,8 +827,7 @@ function callersCheck(repo, commit, oracleFile, preview) {
             labelledSites++;
             mineThrough.add(`${crel}|${s.start}`);
             const es = (viaAtSite.get(`${crel}|${s.start}`) || []).filter((e) => (implsOf.get(`${e.targetFile}|${e.target}`) || new Set()).has(tk));
-            const n = es.length ? Number(es[0].implementations || es[0].overrides || 1) : 0;
-            const bucket = !es.length ? 'none' : n <= 1 ? '1' : n <= 5 ? '2-5' : '6+';
+            const bucket = implsBucket(es);
             byImpls[bucket] = byImpls[bucket] || { sites: 0, may: 0 };
             byImpls[bucket].sites++;
             if (es.length) { labelledMay++; byImpls[bucket].may++; } else labelledWrong.push(`${c.label} → ${d.key} [${c.text || 'mixed row'}]  (${crel}:${lineAt(crel, s.start)}: ${String(read(crel)).split('\n')[lineAt(crel, s.start) - 1].trim().slice(0, 110)})`);
@@ -828,6 +880,487 @@ function callersCheck(repo, commit, oracleFile, preview) {
   return ours > 0 && hits / (ours - sameArity) >= 0.95 && !missesOnComplete.length && !labelledWrong.length && (!preview || !complete);
 }
 
+// ---- C7: the editor's path over a corpus of merged PRs: `--prepare`, `--editor` -----------------
+//
+// The corpus (`--corpus`, default <scratchpad>/corpora/csharp-verify-corpus.json): PRs
+// `{ number, head, base, entry, buildState, members }` in build-file-state order. `--repo` is a
+// dedicated clone sharing the main clone's objects (alternates); every git command here runs
+// with GIT_NO_LAZY_FETCH=1. Caches are named after the clone without a `-verify` suffix, so the
+// dedicated clone reuses the main clone's (`--cache-name` overrides).
+//
+// `--prepare [--fetch]` (C7-P, once, resumable: the oracles are cached by commit):
+//   1. the blobs the heads' trees and the PRs' base sides need that are missing; `--fetch` gets
+//      exactly those into the clone the alternates point at (one id first, then the rest, then
+//      a re-check: 0 missing), else it stops;
+//   2. oracle (a)'s changed rows of each PR must name each of the corpus's `members`;
+//   3. per PR: checkout head, `dotnet restore <entry>` when the build-file state changed (a
+//      stop when the NuGet folder grows past 1 GiB), the semantic oracle (run.sh, cached), its
+//      health beside the pin's; a head with a workspace diagnostic the pin lacks stops;
+//   4. back to the starting commit, clean check.
+// `--editor [--prs n,n]` (C7a/C7b): per PR one loop (oracles from `--prepare`'s cache): checkout
+// head → restore if the state changed → a fresh Roslyn on `entry` → `recheckSessionIndexes()` →
+// `analyze()` in `pr` mode on the editor's path (as csharp-e2e.js) → close Roslyn → score. An
+// overall 15 min kill timer and a 3 min per-PR deadline; `finally` and SIGINT close Roslyn,
+// dispose the index pool and return to the starting commit. `C7_CONCURRENCY` sets the
+// pipeline's concurrency, `C7_ROWS=1` prints each changed row.
+// Scoring (sites by the semantic oracle at the head, `semanticIndexOf`, shared with the caller
+// check): a site matches an oracle edge in its file whose [start,end) overlaps it; TP = an edge
+// to the member; may-call = a `via` edge whose implementations or overrides hold the member;
+// else FP (same-arity overload rows counted apart), printed with what the oracle bound there.
+// FN = the oracle's direct edges to the member no site of ours matched. Exit 0 only when the
+// changed members are 100% precise with recall >= 98%, every header change has a kind other
+// than `body`, no miss sits on a complete answer, every labelled row's sites are may-calls,
+// no row is shown as fine with a caller the PR did not update, and direct precision is 100%.
+
+const C7_RUN_DEADLINE_MS = 15 * 60 * 1000;
+const C7_PR_DEADLINE_MS = 3 * 60 * 1000;
+const NUGET_GUARD_KIB = 1024 * 1024;
+const BUILD_FILE = /(^|\/)([^/]+\.csproj|Directory\.Packages\.props|Directory\.Build\.props|global\.json|nuget\.config)$/i;
+const RESTORED_MARK = 'it-c7-restored-state';
+const NO_LAZY = { ...process.env, GIT_NO_LAZY_FETCH: '1' };
+
+/** git without lazy fetching. @param {string} repo @param {string[]} args @param {string} [input] */
+const gitNL = (repo, args, input) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', maxBuffer: 1 << 30, env: NO_LAZY, ...(input !== undefined ? { input } : {}) });
+const secs = (/** @type {number} */ ms) => `${(ms / 1000).toFixed(1)}s`;
+
+/** @param {string} file @param {number[]} only */
+function readCorpus(file, only) {
+  const all = JSON.parse(fs.readFileSync(file, 'utf8'));
+  return all.filter((/** @type {any} */ p) => !only.length || only.includes(p.number));
+}
+
+/** @param {string} repo */
+function cleanCheck(repo) {
+  const st = gitNL(repo, ['status', '--porcelain', '--untracked-files=no']).trim();
+  if (st) throw new Error(`${repo} has uncommitted changes:\n${st.slice(0, 500)}`);
+}
+
+/** The blob ids the heads' trees (against `pin`) and the PRs' changed files need, missing ones apart. @param {string} repo @param {any[]} corpus @param {string} pin */
+function blobsNeeded(repo, corpus, pin) {
+  const ids = new Set();
+  const add = (/** @type {string} */ a, /** @type {string} */ b, /** @type {boolean} */ both) => {
+    for (const l of gitNL(repo, ['diff', '--raw', '--no-abbrev', '-r', '--no-renames', a, b]).split('\n')) {
+      const m = /^:(\d+) (\d+) ([0-9a-f]+) ([0-9a-f]+) /.exec(l);
+      if (!m) continue;
+      if (m[2] !== '160000' && !/^0+$/.test(m[4])) ids.add(m[4]);
+      if (both && m[1] !== '160000' && !/^0+$/.test(m[3])) ids.add(m[3]);
+    }
+  };
+  for (const pr of corpus) { add(pin, pr.head, false); add(pr.base, pr.head, true); }
+  const list = [...ids];
+  const out = gitNL(repo, ['cat-file', '--batch-check'], `${list.join('\n')}\n`);
+  const missing = out.split('\n').filter((l) => l.endsWith(' missing')).map((l) => l.split(' ')[0]);
+  return { all: list.length, missing };
+}
+
+/** Fetches `ids` into the clone the alternates point at (its promisor remote). @param {string} repo @param {string[]} ids */
+function fetchBlobs(repo, ids) {
+  const alt = fs.readFileSync(path.join(repo, '.git', 'objects', 'info', 'alternates'), 'utf8').trim().split('\n')[0];
+  const source = path.dirname(path.dirname(alt));
+  const sizeKiB = () => Number((/size-pack: (\d+)/.exec(execFileSync('git', ['-C', source, 'count-objects', '-v'], { encoding: 'utf8' })) || [])[1] || 0);
+  const before = sizeKiB();
+  const fetch = (/** @type {string[]} */ xs) => {
+    const t0 = Date.now();
+    // The form git's own lazy fetch uses: no negotiation (the ids are blobs, not commits).
+    execFileSync('git', ['-C', source, '-c', 'fetch.negotiationAlgorithm=noop', 'fetch', '--no-tags', '--recurse-submodules=no', '--no-write-fetch-head', '--filter=blob:none', 'origin', '--stdin'], { input: `${xs.join('\n')}\n`, stdio: ['pipe', 'inherit', 'inherit'] });
+    return Date.now() - t0;
+  };
+  console.log(`fetch trial: 1 blob in ${secs(fetch(ids.slice(0, 1)))}`);
+  if (ids.length > 1) console.log(`fetch: ${ids.length - 1} blobs in ${secs(fetch(ids.slice(1)))}`);
+  console.log(`packs of the shared clone: ${before} KiB → ${sizeKiB()} KiB (+${sizeKiB() - before} KiB)`);
+}
+
+/** Size of a folder in KiB (`du -sk`). @param {string} dir */
+const duKiB = (dir) => { try { return Number(execFileSync('du', ['-sk', dir], { encoding: 'utf8' }).split('\t')[0]); } catch { return 0; } };
+
+/**
+ * `dotnet restore <entry>` unless the clone's last restore was of this build-file state.
+ * Stops (throws) when the NuGet folder grows past the guard during the restore.
+ * @param {string} repo @param {any} pr @param {string} tools @returns {Promise<{ ms: number, grewKiB: number } | null>}
+ */
+async function restoreIfNeeded(repo, pr, tools) {
+  const mark = path.join(repo, '.git', RESTORED_MARK);
+  if (fs.existsSync(mark) && fs.readFileSync(mark, 'utf8') === pr.buildState) return null;
+  const nuget = path.join(tools, 'nuget');
+  const before = duKiB(nuget);
+  const t0 = Date.now();
+  const { spawn } = require('child_process');
+  const child = spawn(path.join(tools, 'dotnet', 'dotnet'), ['restore', pr.entry, '-nologo', '-v', 'q'], { cwd: repo, env: dotnetEnv(tools), stdio: ['ignore', 'inherit', 'inherit'] });
+  let tripped = 0;
+  const poll = setInterval(() => {
+    const grew = duKiB(nuget) - before;
+    if (grew > NUGET_GUARD_KIB) { tripped = grew; child.kill('SIGKILL'); }
+  }, 10000);
+  const code = await new Promise((resolve) => child.on('exit', resolve));
+  clearInterval(poll);
+  if (tripped) throw new Error(`restore stopped: the NuGet folder grew ${Math.round(tripped / 1024)} MiB (guard 1 GiB)`);
+  if (code !== 0) throw new Error(`dotnet restore ${pr.entry} at #${pr.number}: exit ${code}`);
+  fs.writeFileSync(mark, pr.buildState);
+  return { ms: Date.now() - t0, grewKiB: duKiB(nuget) - before };
+}
+
+/** A workspace diagnostic with absolute paths cut to their last two segments. @param {string} m */
+const normDiag = (m) => m.replace(/\/\S+\/([^/\s]+\/[^/\s]+)/g, '…/$1');
+
+/** The semantic oracle's health. @param {any} o */
+const healthOf = (o) => ({
+  projects: o.projects.length,
+  projectErrors: o.projects.reduce((/** @type {number} */ a, /** @type {any} */ p) => a + p.errors, 0),
+  workspace: (o.diagnostics.workspace || []).map(normDiag),
+  declarationErrors: o.diagnostics.declarationErrors,
+  bindErrors: o.diagnostics.bindErrors,
+  unresolved: (o.skipped || {}).unresolved || 0,
+  edges: o.edges.length,
+});
+
+/** @param {string} repo @param {string} sha */
+const checkout = (repo, sha) => gitNL(repo, ['checkout', '-q', '--detach', sha]);
+
+/** @param {string} repo @param {any[]} corpus @param {string} tools @param {string} cacheName @param {boolean} doFetch */
+async function prepareMode(repo, corpus, tools, cacheName, doFetch) {
+  const t0 = Date.now();
+  cleanCheck(repo);
+  const pin = gitNL(repo, ['rev-parse', 'HEAD']).trim();
+  let ok = true;
+  try {
+    // 1. blobs
+    let need = blobsNeeded(repo, corpus, pin);
+    console.log(`blobs: ${need.all} needed by the heads and the PRs' files, ${need.missing.length} missing`);
+    if (need.missing.length) {
+      if (!doFetch) { console.log('missing blobs: pass --fetch to get exactly those'); return false; }
+      fetchBlobs(repo, need.missing);
+      need = blobsNeeded(repo, corpus, pin);
+      console.log(`re-check: ${need.missing.length} missing`);
+      if (need.missing.length) return false;
+    }
+    // 2. oracle (a): each corpus member named in its PR's rows
+    const rowsBy = oracleRowsOf(repo, corpus, tools, cacheName);
+    for (const pr of corpus) {
+      const rows = rowsBy.get(pr.number) || [];
+      const absent = (pr.members || []).filter((/** @type {string} */ m) => !rows.some((r) => r.id.split('#').slice(1).join('#').includes(m)));
+      const status = rows.reduce((/** @type {Record<string, number>} */ a, r) => { const s = r.id.slice(r.id.lastIndexOf('|') + 1); a[s] = (a[s] || 0) + 1; return a; }, {});
+      console.log(`#${pr.number}: ${rows.length} rows ${JSON.stringify(status)}; members ${(pr.members || []).length - absent.length}/${(pr.members || []).length}${absent.length ? `, NOT FOUND: ${absent.join(', ')}` : ''}`);
+      if (absent.length) { ok = false; for (const r of rows) console.log(`    ${r.id}`); }
+    }
+    if (!ok) { console.log('a corpus member is not in its PR\'s rows: swap the PR for a runner-up'); return false; }
+    // 3. per head: restore, semantic oracle, health
+    const pinHealth = healthOf(JSON.parse(fs.readFileSync(semanticCacheFor(tools, repo, pin), 'utf8')));
+    const pinDiags = new Set(pinHealth.workspace);
+    console.log(`pin ${pin.slice(0, 12)} health ${JSON.stringify(pinHealth)}`);
+    const runSh = path.join(__dirname, '..', 'csharp-semantic-oracle', 'run.sh');
+    for (const pr of corpus) {
+      checkout(repo, pr.head);
+      const r = await restoreIfNeeded(repo, pr, tools);
+      const o0 = Date.now();
+      const file = execFileSync('bash', [runSh, repo, path.join(repo, pr.entry), cacheName], { encoding: 'utf8', env: { ...NO_LAZY, CSHARP_TOOLS: tools }, stdio: ['ignore', 'pipe', 'inherit'], timeout: 15 * 60 * 1000 }).trim().split('\n').pop() || '';
+      const h = healthOf(JSON.parse(fs.readFileSync(file, 'utf8')));
+      const fresh = h.workspace.filter((/** @type {string} */ d) => !pinDiags.has(d));
+      console.log(`#${pr.number} ${pr.head.slice(0, 12)} state ${pr.buildState}: restore ${r ? `${secs(r.ms)} (+${Math.round(r.grewKiB / 1024)} MiB NuGet)` : 'kept'}, oracle ${secs(Date.now() - o0)}; health ${JSON.stringify(h)}`);
+      if (fresh.length) { console.log(`#${pr.number}: workspace diagnostics the pin lacks, stopping for a look:\n  ${fresh.join('\n  ')}`); return false; }
+    }
+    return ok;
+  } finally {
+    checkout(repo, pin);
+    cleanCheck(repo);
+    console.log(`back at ${pin.slice(0, 12)}, clean; wall ${secs(Date.now() - t0)}`);
+  }
+}
+
+/** The .csproj folders a .sln names (Roslyn's view of the workspace). @param {string} repo @param {string} entry */
+function slnProjectDirs(repo, entry) {
+  const text = fs.readFileSync(path.join(repo, entry), 'utf8');
+  const dirs = [];
+  for (const m of text.matchAll(/"([^"]+\.csproj)"/g)) dirs.push(path.posix.dirname(m[1].replace(/\\/g, '/')));
+  return dirs;
+}
+
+/** Head lines the PR touched, per file. @param {string} repo @param {any} pr */
+function touchedLines(repo, pr) {
+  /** @type {Map<string, Set<number>>} */
+  const out = new Map();
+  /** @type {string | null} */
+  let file = null;
+  for (const line of gitNL(repo, ['diff', '-U0', '--no-renames', pr.base, pr.head]).split('\n')) {
+    if (line.startsWith('+++ ')) { file = line.startsWith('+++ b/') ? line.slice(6) : null; if (file) out.set(file, new Set()); continue; }
+    const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
+    if (!m || !file) continue;
+    for (let l = Number(m[1]); l < Number(m[1]) + (m[2] === undefined ? 1 : Number(m[2])); l++) /** @type {Set<number>} */ (out.get(file)).add(l);
+  }
+  return out;
+}
+
+/**
+ * One PR's scores. `result`: the editor path's analysis at the head (checked out); `o` the
+ * semantic oracle at the head; `rows` oracle (a)'s rows.
+ * @param {string} repo @param {any} pr @param {any} result @param {any} o @param {any[]} rows
+ */
+function scoreEditorPr(repo, pr, result, o, rows) {
+  const { classifyChangeVerdict, toneOf } = require('../../src/views/changes/tree-row-models');
+  const S = semanticIndexOf(o);
+  const rel = (/** @type {string} */ abs) => path.relative(repo, abs).split(path.sep).join('/');
+  /** @type {Map<string, string>} */
+  const texts = new Map();
+  const textOf = (/** @type {string} */ f) => { if (!texts.has(f)) { try { texts.set(f, fs.readFileSync(path.join(repo, f), 'utf8')); } catch { texts.set(f, ''); } } return /** @type {string} */ (texts.get(f)); };
+  const lineAt = (/** @type {string} */ f, /** @type {number} */ pos) => textOf(f).slice(0, pos).split('\n').length;
+  const where = (/** @type {string} */ f, /** @type {number} */ pos) => { const t = textOf(f); return `${f}:${lineAt(f, pos)}: ${t.slice(t.lastIndexOf('\n', pos - 1) + 1, t.indexOf('\n', pos)).trim().slice(0, 100)}`; };
+  // The lines of the call at `pos`, to its closing parenthesis (strings skipped).
+  const callLines = (/** @type {string} */ f, /** @type {number} */ pos) => {
+    const t = textOf(f);
+    let i = t.indexOf('(', pos);
+    let depth = 0;
+    for (; i >= 0 && i < t.length; i++) {
+      const ch = t[i];
+      if (ch === '"' || ch === "'") { for (i++; i < t.length && t[i] !== ch; i++) if (t[i] === '\\') i++; continue; }
+      if (ch === '(') depth++;
+      if (ch === ')' && --depth === 0) break;
+    }
+    const first = lineAt(f, pos);
+    const last = i > 0 ? lineAt(f, i) : first;
+    return Array.from({ length: last - first + 1 }, (_, k) => first + k);
+  };
+  /** @type {Map<string, any[]>} */
+  const edgesByFile = new Map();
+  for (const e of o.edges) { if (!edgesByFile.has(e.file)) edgesByFile.set(e.file, []); /** @type {any[]} */ (edgesByFile.get(e.file)).push(e); }
+  const slnDirs = slnProjectDirs(repo, pr.entry);
+  const inSln = (/** @type {string} */ f) => slnDirs.some((d) => d === '.' || f.startsWith(`${d}/`));
+  const touched = touchedLines(repo, pr);
+  const cs = (/** @type {any} */ x) => /\.cs$/.test(x.relPath) && !isTestPath(x.relPath);
+  const changed = result.allChanged.filter(cs);
+  // Changed members against oracle (a).
+  const ours = [
+    ...changed.map((/** @type {any} */ c) => ({ id: `${c.relPath}#${c.key}|${c.added ? 'added' : 'changed'}`, c })),
+    ...(result.deleted || []).filter(cs).map((/** @type {any} */ d) => ({ id: `${d.relPath}#${d.key}|removed`, c: d })),
+  ];
+  const oracleById = new Map(rows.map((r) => [r.id, r]));
+  const ourIds = new Set(ours.map((r) => r.id));
+  const P = {
+    rows: { ours: ours.length, oracle: rows.length, tp: ours.filter((r) => oracleById.has(r.id)).length, extra: ours.filter((r) => !oracleById.has(r.id)).map((r) => r.id), missed: rows.filter((r) => !ourIds.has(r.id)).map((r) => r.id) },
+    headers: /** @type {string[]} */ ([]), unclassified: /** @type {string[]} */ ([]),
+    tp: 0, exact: 0, fp: /** @type {string[]} */ ([]), sameArity: 0, may: 0, fn: 0, fnIncomplete: 0, fnOnIncomplete: /** @type {string[]} */ ([]), missesOnComplete: /** @type {string[]} */ ([]), outside: /** @type {string[]} */ ([]),
+    labelledSites: 0, labelledWrong: /** @type {string[]} */ ([]), unlabelledMay: /** @type {string[]} */ ([]), byImpls: /** @type {Record<string, { sites: number, may: number }>} */ ({}),
+    otherPart: /** @type {string[]} */ ([]), props: { sites: 0, hits: 0 }, notComputed: /** @type {string[]} */ ([]), removed: /** @type {string[]} */ ([]),
+    fine: /** @type {string[]} */ ([]), unreadable: 0, outsideRepo: 0, states: /** @type {Record<string, number>} */ ({}), detail: /** @type {string[]} */ ([]),
+  };
+  for (const r of rows) if (r.id.endsWith('|removed')) P.removed.push(`${r.id} (editor: ${ourIds.has(r.id) ? 'a deleted row, callers not searched' : 'NOT LISTED'})`);
+  const METHOD_KINDS = new Set(['method', 'constructor', 'static-constructor', 'primary-constructor']);
+  for (const c of changed) {
+    const id = `${c.relPath}#${c.key}|${c.added ? 'added' : 'changed'}`;
+    const orow = oracleById.get(id);
+    const kinds = (c.kinds || []).map((/** @type {any} */ k) => k.id);
+    if (orow && orow.header) {
+      P.headers.push(`${id} [${kinds}] ${orow.header}`);
+      if (!kinds.some((/** @type {string} */ k) => k !== 'body') || kinds.some((/** @type {string} */ k) => /unknown/.test(k))) P.unclassified.push(`${id} [${kinds}] ${orow.header}`);
+    }
+    P.states[c.callerState] = (P.states[c.callerState] || 0) + 1;
+    const reason = c.callersComplete ? '' : String(c.callersIncompleteReason || '');
+    P.unreadable += Number((/callers in (\d+) document\(s\) that are not files on disk/.exec(reason) || [])[1] || 0);
+    P.outsideRepo += Number((/(\d+) caller\(s\) in files outside the repository/.exec(reason) || [])[1] || 0);
+    const kind = orow ? orow.kind : null;
+    const isProp = kind === 'property' || kind === 'indexer';
+    if (!METHOD_KINDS.has(kind) && !isProp) { if ((c.callers || []).length) P.notComputed.push(`${id} (${kind || 'no oracle row'}): ${c.callers.length} caller(s)`); continue; }
+    const tk = `${c.relPath}|${c.key}`;
+    const sameArityAnswer = /several overloads with the same number of arguments/.test(reason);
+    const matched = new Set();
+    let rowTp = 0;
+    for (const caller of c.callers || []) {
+      const file = rel(caller.file);
+      if (isTestPath(file)) continue;
+      let mayHere = 0;
+      const sites = caller.callSites || [];
+      for (const s of sites) {
+        const over = (edgesByFile.get(file) || []).filter((e) => e.start < s.end && s.start < e.end && (isProp ? /^property-/.test(e.kind) : CALL_SITE_KINDS.has(e.kind)));
+        if (isProp) { P.props.sites++; if (over.some((e) => `${e.targetFile}|${e.target}` === tk)) P.props.hits++; continue; }
+        const hit = over.find((e) => `${e.targetFile}|${e.target}` === tk);
+        if (hit) { P.tp++; rowTp++; if (hit.start === s.start) P.exact++; matched.add(`${hit.file}|${hit.start}`); continue; }
+        const es = over.filter((e) => e.via && (S.implsOf.get(`${e.targetFile}|${e.target}`) || new Set()).has(tk));
+        if (es.length) {
+          P.may++; mayHere++;
+          const b = implsBucket(es);
+          P.byImpls[b] = P.byImpls[b] || { sites: 0, may: 0 };
+          P.byImpls[b].sites++; P.byImpls[b].may++;
+          continue;
+        }
+        if (over.some((e) => e.target === c.key)) { P.otherPart.push(`#${pr.number} ${id} <- ${where(file, s.start)} [the oracle's target is ${over.find((e) => e.target === c.key).targetFile}]`); continue; }
+        const name = String(c.key).replace(/[(<#].*$/s, '');
+        if (sameArityAnswer && over.some((e) => String(e.target).replace(/[(<#].*$/s, '') === name)) { P.sameArity++; continue; }
+        const bound = over.length ? `the oracle bound it to ${over.map((e) => `${e.targetFile}#${e.target} (${e.kind}${e.via ? `, via ${e.via}` : ''})`).join('; ')}` : 'the oracle bound nothing here';
+        P.fp.push(`#${pr.number} ${id} <- ${where(file, s.start)}${caller.via ? ' [labelled]' : ''} [${bound}; answer ${reason ? 'incomplete' : 'COMPLETE'}]`);
+      }
+      if (isProp || !sites.length) continue;
+      if (caller.via) {
+        P.labelledSites += sites.length;
+        if (mayHere < sites.length) P.labelledWrong.push(`#${pr.number} ${id} <- ${caller.label} [${caller.text}] ${mayHere}/${sites.length} sites may-call`);
+      } else if (mayHere === sites.length) P.unlabelledMay.push(`#${pr.number} ${id} <- ${caller.label}: all ${sites.length} site(s) may-call, row not labelled`);
+    }
+    if (isProp) continue;
+    const theirs = (S.directByTarget.get(tk) || []);
+    for (const e of theirs) {
+      if (matched.has(`${e.file}|${e.start}`)) continue;
+      P.fn++;
+      const line = `#${pr.number} ${id} <- ${where(e.file, e.start)} (${e.kind})`;
+      if (!inSln(e.file)) P.outside.push(`${line} [a project the .sln does not name]`);
+      else if (!reason) P.missesOnComplete.push(line);
+      else { P.fnIncomplete++; P.fnOnIncomplete.push(`${line} [answer incomplete: ${reason.slice(0, 80)}]`); }
+    }
+    const notUpdated = theirs.filter((e) => !callLines(e.file, e.start).some((l) => (touched.get(e.file) || new Set()).has(l)));
+    const verdict = classifyChangeVerdict(c);
+    const fine = toneOf(verdict) === null;
+    const risky = kinds.some((/** @type {string} */ k) => k !== 'body');
+    if (risky && fine && notUpdated.length) P.fine.push(`#${pr.number} ${id} [${kinds}] "${verdict.text}"; ${notUpdated.slice(0, 3).map((e) => where(e.file, e.start)).join('; ')}`);
+    P.detail.push(JSON.stringify({ id, kind, state: c.callerState, complete: c.callersComplete, callers: (c.callers || []).length, labelled: (c.callers || []).filter((/** @type {any} */ x) => x.via).length, tp: rowTp, oracle: theirs.length, risky, fine, notUpdated: notUpdated.length, reason: reason.slice(0, 80) }));
+  }
+  return P;
+}
+
+/** @param {string} repo @param {any[]} corpus @param {string} tools @param {string} cacheName */
+async function editorMode(repo, corpus, tools, cacheName) {
+  const { createRoslynServices } = require('./roslyn-services');
+  const { languageServicesOver, createHierarchyResolver } = require('./harness-languages');
+  const { analyze } = require('../../src/engine/analyze');
+  const registry = require('../../src/languages');
+  const { createCsharpProvider } = require('../../src/languages/csharp/provider');
+  const { recheckSessionIndexes, disposeSessionIndexes } = require('../../src/languages/csharp/editor-extras');
+  const t0 = Date.now();
+  cleanCheck(repo);
+  const pin = gitNL(repo, ['rev-parse', 'HEAD']).trim();
+  for (const pr of corpus) if (!gitNL(repo, ['ls-tree', '--name-only', pr.head, '--', pr.entry]).trim()) throw new Error(`#${pr.number}: no ${pr.entry} at ${pr.head}`);
+  const rowsBy = oracleRowsOf(repo, corpus, tools, cacheName);
+  const csharp = createCsharpProvider({ load: async () => ({ ok: true }) });
+  const restoreLangs = registry.useLanguagesForTest(registry.registeredLanguages().map((l) => (l.id === 'csharp' ? csharp : l)));
+  /** @type {any} */
+  let current = null;
+  let cleaned = false;
+  const cleanup = async () => {
+    if (cleaned) return;
+    cleaned = true;
+    if (current) await current.close().catch((/** @type {any} */ e) => console.error(`closing roslyn: ${e.message}`));
+    current = null;
+    disposeSessionIndexes();
+    restoreLangs();
+    try { checkout(repo, pin); cleanCheck(repo); console.log(`back at ${pin.slice(0, 12)}, clean`); } catch (e) { console.error(`returning to ${pin}: ${/** @type {any} */ (e).message}`); }
+  };
+  const killTimer = setTimeout(() => { console.error('overall deadline (15 min) hit: closing Roslyn'); process.exitCode = 1; cleanup().then(() => process.exit(1)); }, C7_RUN_DEADLINE_MS);
+  const onSigint = () => { console.error('SIGINT: closing Roslyn'); cleanup().then(() => process.exit(130)); };
+  process.on('SIGINT', onSigint);
+  const T = { rows: { ours: 0, oracle: 0, tp: 0 }, extra: /** @type {string[]} */ ([]), missed: /** @type {string[]} */ ([]), headers: /** @type {string[]} */ ([]), unclassified: /** @type {string[]} */ ([]),
+    tp: 0, exact: 0, fp: /** @type {string[]} */ ([]), sameArity: 0, may: 0, fn: 0, fnIncomplete: 0, fnOnIncomplete: /** @type {string[]} */ ([]), missesOnComplete: /** @type {string[]} */ ([]), outside: /** @type {string[]} */ ([]),
+    labelledSites: 0, labelledWrong: /** @type {string[]} */ ([]), unlabelledMay: /** @type {string[]} */ ([]), byImpls: /** @type {Record<string, { sites: number, may: number }>} */ ({}),
+    otherPart: /** @type {string[]} */ ([]), props: { sites: 0, hits: 0 }, notComputed: /** @type {string[]} */ ([]), removed: /** @type {string[]} */ ([]), fine: /** @type {string[]} */ ([]),
+    unreadable: 0, outsideRepo: 0, failedPrs: /** @type {string[]} */ ([]), timing: /** @type {string[]} */ ([]) };
+  try {
+    for (const pr of corpus) {
+      checkout(repo, pr.head);
+      const restored = await restoreIfNeeded(repo, pr, tools);
+      const o = JSON.parse(fs.readFileSync(semanticCacheFor(tools, repo, pr.head), 'utf8'));
+      const stats = { queries: 0, failures: /** @type {string[]} */ ([]), firstPrepareMs: -1, firstIncomingMs: -1, firstIncomingAfterLoadMs: -1 };
+      /** @type {string[]} */
+      const traces = [];
+      /** @type {any} */
+      let timer = null;
+      try {
+        const run = (async () => {
+          const server = createRoslynServices({ repo, solution: pr.entry, tools });
+          current = server;
+          const started = await server.start();
+          const loadedAt = Date.now();
+          recheckSessionIndexes();
+          const base = languageServicesOver(/** @type {any} */ (server), { repoRoot: repo });
+          /** @type {any} */
+          const services = {
+            ...base,
+            async prepareCallHierarchy(/** @type {any[]} */ ...a) {
+              const q0 = Date.now();
+              const out = await /** @type {any} */ (base).prepareCallHierarchy(...a);
+              if (stats.firstPrepareMs < 0) stats.firstPrepareMs = Date.now() - q0;
+              return out;
+            },
+            async incomingCalls(/** @type {any} */ item) {
+              stats.queries++;
+              const q0 = Date.now();
+              try {
+                const out = await base.incomingCalls(item);
+                if (stats.firstIncomingMs < 0) { stats.firstIncomingMs = Date.now() - q0; stats.firstIncomingAfterLoadMs = q0 - loadedAt; }
+                return out;
+              } catch (e) { stats.failures.push(String(/** @type {any} */ (e).message).slice(0, 120)); throw e; }
+            },
+          };
+          const p0 = Date.now();
+          const result = await analyze(repo, {
+            mode: 'pr', base: pr.base, allowLocalBase: true, skipForest: true, deferTestReach: true, depth: 1,
+            ...(process.env.C7_CONCURRENCY ? { concurrency: Number(process.env.C7_CONCURRENCY) } : {}),
+            languageServices: services,
+            makeResolver: ({ language }) => createHierarchyResolver(services, {
+              extras: language === 'csharp' && csharp.editorCallers
+                ? csharp.editorCallers({ ts: null, services, repoRoot: repo, trace: (m) => traces.push(m), filterInherited: false, onWarmupRetry: () => {} })
+                : null,
+            }),
+          });
+          const pipelineMs = Date.now() - p0;
+          const restoreInLoad = server.events.filter((e) => /restore/i.test(`${e.method} ${e.detail}`)).map((e) => `${e.method} ${e.detail}`.slice(0, 100));
+          const requests = [...new Set(server.serverRequests.map((r) => r.method))];
+          await server.close();
+          current = null;
+          return { started, result, pipelineMs, restoreInLoad, requests };
+        })();
+        const deadline = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`per-PR deadline ${C7_PR_DEADLINE_MS / 1000} s`)), C7_PR_DEADLINE_MS); });
+        const r = /** @type {any} */ (await Promise.race([run, deadline]));
+        const P = scoreEditorPr(repo, pr, r.result, o, rowsBy.get(pr.number) || []);
+        T.rows.ours += P.rows.ours; T.rows.oracle += P.rows.oracle; T.rows.tp += P.rows.tp;
+        T.extra.push(...P.rows.extra.map((x) => `#${pr.number} ${x}`)); T.missed.push(...P.rows.missed.map((x) => `#${pr.number} ${x}`));
+        T.headers.push(...P.headers.map((x) => `#${pr.number} ${x}`)); T.unclassified.push(...P.unclassified.map((x) => `#${pr.number} ${x}`));
+        T.tp += P.tp; T.exact += P.exact; T.fp.push(...P.fp); T.sameArity += P.sameArity; T.may += P.may; T.fn += P.fn; T.fnIncomplete += P.fnIncomplete; T.fnOnIncomplete.push(...P.fnOnIncomplete);
+        T.missesOnComplete.push(...P.missesOnComplete); T.outside.push(...P.outside); T.labelledSites += P.labelledSites; T.labelledWrong.push(...P.labelledWrong); T.unlabelledMay.push(...P.unlabelledMay);
+        for (const [b, v] of Object.entries(P.byImpls)) { T.byImpls[b] = T.byImpls[b] || { sites: 0, may: 0 }; T.byImpls[b].sites += v.sites; T.byImpls[b].may += v.may; }
+        T.otherPart.push(...P.otherPart); T.props.sites += P.props.sites; T.props.hits += P.props.hits; T.notComputed.push(...P.notComputed.map((x) => `#${pr.number} ${x}`)); T.removed.push(...P.removed.map((x) => `#${pr.number} ${x}`));
+        T.fine.push(...P.fine); T.unreadable += P.unreadable; T.outsideRepo += P.outsideRepo;
+        const indexMs = traces.map((t) => /syntax index for dispatch (built|kept[^)]*\)) in (\d+)ms/.exec(t)).filter(Boolean).map((m) => `${/** @type {any} */ (m)[1] === 'built' ? '' : 'kept '}${/** @type {any} */ (m)[2]}ms`);
+        const row = `#${pr.number} ${pr.buildState} restore ${restored ? secs(restored.ms) : '-'} | load ${secs(r.started.loadedMs)} | index ${indexMs.join(',') || 'none'} | 1st prepare ${stats.firstPrepareMs}ms, 1st incomingCalls ${stats.firstIncomingMs}ms (${secs(stats.firstIncomingAfterLoadMs)} after the load) | pipeline ${secs(r.pipelineMs)} | queries ${stats.queries}, failed ${stats.failures.length} | rows ${P.rows.tp}/${P.rows.ours} ours, ${P.rows.oracle} oracle | sites TP ${P.tp} (exact start ${P.exact}) may ${P.may} FP ${P.fp.length} same-arity ${P.sameArity} FN ${P.fn} | states ${JSON.stringify(P.states)}`;
+        T.timing.push(row);
+        console.log(row);
+        console.log(`  index builds: ${indexMs.length}; server requests: ${r.requests.join(', ') || 'none'}; restore during the load: ${r.restoreInLoad.length ? r.restoreInLoad.join(' | ') : 'none'}`);
+        for (const f of stats.failures) console.log(`  failure: ${f}`);
+        for (const w of r.result.warnings || []) console.log(`  warning: ${String(w).slice(0, 200)}`);
+        if (process.env.C7_ROWS) for (const d of P.detail) console.log(`    ${d}`);
+      } catch (e) {
+        T.failedPrs.push(`#${pr.number}: ${/** @type {any} */ (e).message}`);
+        console.log(`#${pr.number} FAILED: ${/** @type {any} */ (e).message}`);
+      } finally {
+        clearTimeout(timer);
+        if (current) { await current.close().catch(() => {}); current = null; }
+      }
+    }
+  } finally {
+    clearTimeout(killTimer);
+    process.removeListener('SIGINT', onSigint);
+    await cleanup();
+  }
+  const list = (/** @type {string} */ title, /** @type {string[]} */ xs) => { console.log(`${title}: ${xs.length}`); for (const x of xs.slice(0, 60)) console.log(`  ${x}`); };
+  const direct = T.tp + T.fp.length;
+  console.log(`\nchanged members: ${T.rows.ours} ours / ${T.rows.oracle} oracle, precision ${pct(T.rows.tp, T.rows.ours)}, recall ${pct(T.rows.tp, T.rows.oracle)}`);
+  console.log(`header changes ${T.headers.length}, unclassified ${T.unclassified.length}`);
+  console.log(`call sites: TP ${T.tp} (exact start ${T.exact}), may-call ${T.may}, FP ${T.fp.length}, same-arity ${T.sameArity}; direct precision ${pct(T.tp, direct)} after same-arity exclusions; FN ${T.fn} (${T.fnIncomplete} on incomplete answers, ${T.missesOnComplete.length} on complete, ${T.outside.length} outside the .sln); recall ${pct(T.tp, T.tp + T.fn)}`);
+  console.log(`labelled sites ${T.labelledSites}, by the oracle's implementation count ${JSON.stringify(T.byImpls)}; property/indexer sites ${T.props.hits}/${T.props.sites} property edges; unreadable callers ${T.unreadable}, outside the repository ${T.outsideRepo}`);
+  list('timing', T.timing);
+  list('failed PRs', T.failedPrs);
+  list('changed rows extra (ours, not oracle (a)\'s)', T.extra);
+  list('changed rows missed', T.missed);
+  list('header changes (for a hand check)', T.headers);
+  list('header changes not classified (must be 0)', T.unclassified);
+  list('false positives (direct; must be 0)', T.fp);
+  list('misses on an incomplete answer', T.fnOnIncomplete);
+  list('misses on a complete answer (must be 0)', T.missesOnComplete);
+  list('misses in a project the .sln does not name (apart)', T.outside);
+  list('labelled rows with a site that is not a may-call (must be 0)', T.labelledWrong);
+  list('unlabelled rows whose sites are all may-calls', T.unlabelledMay);
+  list('sites bound to another part or the original definition (not scored)', T.otherPart);
+  list('removed members (only their row is verified)', T.removed);
+  list('members whose callers are not computed (operators, conversions, others)', T.notComputed);
+  list('shown as fine with a caller the PR did not update (must be 0)', T.fine);
+  console.log(`wall ${secs(Date.now() - t0)}`);
+  return !T.failedPrs.length && !T.extra.length && T.rows.tp >= 0.98 * T.rows.oracle && !T.unclassified.length && !T.missesOnComplete.length
+    && !T.labelledWrong.length && !T.fine.length && !T.fp.length;
+}
+
 function main() {
   const args = process.argv.slice(2);
   const opt = (/** @type {string} */ name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
@@ -841,6 +1374,15 @@ function main() {
     process.exitCode = ok ? 0 : 1;
     return;
   }
+  if (repo && fs.existsSync(repo) && (args.includes('--prepare') || args.includes('--editor'))) {
+    const abs = path.resolve(repo);
+    const only = String(opt('--prs') || '').split(',').filter(Boolean).map(Number);
+    const corpus = readCorpus(opt('--corpus') || scratchpadPath('corpora', 'csharp-verify-corpus.json'), only);
+    const cacheName = opt('--cache-name') || path.basename(abs).replace(/-verify$/, '');
+    const run = args.includes('--prepare') ? prepareMode(abs, corpus, tools, cacheName, args.includes('--fetch')) : editorMode(abs, corpus, tools, cacheName);
+    run.then((ok) => { process.exitCode = ok ? 0 : 1; }, (e) => { console.error(e); process.exitCode = 1; });
+    return;
+  }
   if (!repo || !fs.existsSync(repo) || !['--syntactic', '--oracle-only', '--signatures', '--kinds'].some((a) => args.includes(a))) {
     console.error('usage: node test/lsp-harness/csharp-verify.js --syntactic --repo <clone> --commit <sha> --outline <module> [--prs <n,n,…>] [--tools <dir>]');
     console.error('       node test/lsp-harness/csharp-verify.js --syntactic --callers [--preview] --repo <clone> --commit <sha> [--oracle <semantic json>]');
@@ -848,6 +1390,7 @@ function main() {
     console.error('       node test/lsp-harness/csharp-verify.js --signatures [--all-kinds] --repo <clone> --commit <sha>');
     console.error('       node test/lsp-harness/csharp-verify.js --kinds --repo <clone> --commit <sha> --prs <n,n,…>');
     console.error('       node test/lsp-harness/csharp-verify.js --fixture-keys [--write]');
+    console.error('       node test/lsp-harness/csharp-verify.js --prepare [--fetch] | --editor --repo <dedicated clone> [--prs <n,n,…>] [--corpus <json>] [--cache-name <name>]');
     process.exit(2);
   }
   const t0 = Date.now();
