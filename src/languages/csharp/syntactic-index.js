@@ -2412,6 +2412,30 @@ function createCsharpSyntacticIndex(sources, {
   }
 
   /**
+   * The direct callers of the method declared at `pos` in `file` (C7 F3): its call sites the
+   * index resolves to it alone, as rows. Left out: calls through an interface or a base
+   * (labelled rows), calls that match several overloads of the same arity, method-group
+   * uses, and any member that is not a method. Empty when no method is declared exactly at
+   * `pos` (no fallback by name: a cross-check must not read another overload's calls).
+   * @param {{ file: string, pos: number }} target
+   * @returns {import('../types').SyntacticCaller[]}
+   */
+  function directCallersOf(target) {
+    const rec = byFile.get(target.file);
+    const def = rec ? rec.byPos.get(target.pos) : undefined;
+    if (!def || def.member !== 'method') return [];
+    /** @type {Array<{ rec: FileRec, use: Use, label: null }>} */
+    const sites = [];
+    for (const { rec: r, use } of usesOf(def)) {
+      if (use.kind === 'ref') continue;
+      const hit = resolveUse(r, use);
+      if (!Array.isArray(hit) || hit.length !== 1 || hit[0] !== def) continue;
+      sites.push({ rec: r, use, label: null });
+    }
+    return rowsOf(sites);
+  }
+
+  /**
    * Caller rows of call sites: one row per member (or type, or file) that holds a site, at its
    * name, with the CLI's label; a site once. A row is labelled ("through IFoo") only when all
    * its sites are (C-D5); a null label is a direct call.
@@ -2561,7 +2585,7 @@ function createCsharpSyntacticIndex(sources, {
     return { targets, reasons, rows };
   }
 
-  return { symbolAt, callersOfWithStatus, unresolvedCallsTo, size: byFile.size, skipped, scopeNote, byFile, undeclaredBase, targetsAt, dispatchOf };
+  return { symbolAt, callersOfWithStatus, directCallersOf, unresolvedCallsTo, size: byFile.size, skipped, scopeNote, byFile, undeclaredBase, targetsAt, dispatchOf };
 }
 
 /**

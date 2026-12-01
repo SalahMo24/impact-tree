@@ -9,7 +9,7 @@
 //   that bound (a null state is never reused). Answers `{ built, files, bytes, size, ms,
 //   heapMb, heapPeakMb, reason }` (`built: false`: the earlier build's figures; `reason`: no
 //   index, past the bound or git could not list the files).
-// - `{ id, kind: 'dispatchOf' | 'callersOfWithStatus', state, arg }`: the index's answer as
+// - `{ id, kind: 'dispatchOf' | 'callersOfWithStatus' | 'directCallersOf', state, arg }`: the index's answer as
 //   plain data; an error when the index held is not the one built for `state`.
 // Every answer is `{ id, value }` or `{ id, error }` (a message).
 const { parentPort, workerData } = require('worker_threads');
@@ -64,6 +64,7 @@ function handle(message) {
     const answer = index.callersOfWithStatus(message.arg);
     return { callers: answer.callers.map(plainRow), incompleteReason: answer.incompleteReason };
   }
+  if (message.kind === 'directCallersOf') return index.directCallersOf(message.arg).map(plainRow);
   throw new Error(`unknown request ${message.kind}`);
 }
 

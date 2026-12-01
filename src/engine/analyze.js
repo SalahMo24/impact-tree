@@ -417,6 +417,10 @@ async function analyze(repo, opts = {}) {
   throwIfCancelled(signal);
   const git = makeGit(repo, { objectDirs: opts.objectDirs });
   const warnings = [];
+  // The notices caller answers asked for (`CallerState.notice`), each with how many changes
+  // carried it; added to `warnings` once callers are resolved.
+  /** @type {Map<string, number>} */
+  const answerNotices = new Map();
   const depth = validateReachDepth(opts.depth, warnings);
   const concurrency = validateConcurrency(opts.concurrency, warnings);
   // Per-run cache. The extension host lives for hours: text a Tier A preview registered
@@ -560,6 +564,9 @@ async function analyze(repo, opts = {}) {
         // reads as false), so results without a failure keep their shape.
         if (searchFailedWithoutCallers(cs, { threw })) c.callersSearchFailed = true;
         else delete c.callersSearchFailed;
+        // A notice the language asked for with this answer (C#: its server missed callers the
+        // syntax index found): one warning per distinct notice, with how many changes, below.
+        if (!c.callersComplete && typeof cs.notice === 'string') answerNotices.set(cs.notice, (answerNotices.get(cs.notice) || 0) + 1);
         c.callers = cs.callers;
         for (const x of cs.callers) {
           x.callSiteUpdates = classifyCallSiteUpdates({
@@ -673,6 +680,7 @@ async function analyze(repo, opts = {}) {
   throwIfCancelled(signal);
 
   for (const { extras } of prepared) if (extras && extras.notes) warnings.push(...extras.notes());
+  for (const [notice, count] of answerNotices) warnings.push(`${notice} (${count} change(s))`);
   if (droppedUntracked) warnings.push(`${droppedUntracked} caller(s) in untracked files ignored — they are not part of the committed change`);
   const finalResult = makeResult(components, false);
   if (impactWalker) {

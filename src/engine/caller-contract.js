@@ -34,6 +34,10 @@
  * @property {boolean} [emptyMayHideFailure] True when the language says an empty answer may
  *   hide a failed query (C#'s empty-answer guard), so no caller found is not evidence that
  *   none exists. Only on an incomplete answer.
+ * @property {string} [notice] A review-level notice the language asks for with this answer
+ *   (C#: its server missed callers the syntax index found, so its projects may not have
+ *   loaded). Only on an incomplete answer; the engine adds each distinct one to the
+ *   review's warnings once.
  */
 
 /**
@@ -50,6 +54,7 @@
  * @property {string} [reason] Present whenever `complete` is false.
  * @property {boolean} [retryable] As in CallerAnswer.
  * @property {boolean} [emptyMayHideFailure] As in CallerAnswer.
+ * @property {string} [notice] As in CallerAnswer.
  */
 
 /**

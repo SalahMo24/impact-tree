@@ -16,6 +16,13 @@
   first queries; the first real queries then ran with the short deadline and failed. Now,
   when the C# project load ends (the first load, or a reload after a checkout or a project
   file change), the first caller queries run one at a time with the long deadline again.
+- **C# callers are cross-checked with the syntax index.** When the C# projects fail to load
+  (for example, `dotnet` is not on PATH or the packages are not restored), the C# server
+  still answers from the open file alone, so a method with dozens of callers could read
+  "called from 1 place" as a complete answer. Now the direct callers the syntax index finds
+  in files the server's answer lacks are added, the answer is marked incomplete with the
+  reason, and the review shows one notice that the C# projects may not have loaded, pointing
+  at the C# output. A later search asks the server again.
 
 ## 1.0.6 — 2026-11-17
 
