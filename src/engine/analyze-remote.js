@@ -321,7 +321,9 @@ async function analyzeRemote({
     c.callerState = cs.state;
     c.callersComplete = cs.complete === true;
     c.callersIncompleteReason = c.callersComplete ? null : cs.reason ?? null;
-    c.callersSearchFailed = searchFailedWithoutCallers(cs);
+    // Present only when true, as in analyze.js.
+    if (searchFailedWithoutCallers(cs)) c.callersSearchFailed = true;
+    else delete c.callersSearchFailed;
     c.callers = cs.callers;
     for (const x of c.callers) {
       x.callSiteUpdates = classifyCallSiteUpdates({

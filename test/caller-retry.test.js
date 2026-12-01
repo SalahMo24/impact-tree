@@ -201,8 +201,10 @@ const { needsAttention } = require('../src/views/changes/review-tree-model');
 const { classifyRowVerdict } = require('../src/views/changes/tree-row-models');
 
 // A body-only change, its flag set the way the engine sets it from the CallerState.
+// Present only when true, as the engine writes it.
 const bodyOnly = (change) => ({ ...change, kinds: [{ id: 'body' }],
-  callersSearchFailed: searchFailedWithoutCallers({ state: change.callerState, callers: change.callers, complete: change.callersComplete, retryable: change.callersRetryable }) });
+  ...(searchFailedWithoutCallers({ state: change.callerState, callers: change.callers, complete: change.callersComplete, retryable: change.callersRetryable })
+    ? { callersSearchFailed: true } : {}) });
 
 test('F1: a retry that gives up leaves the failed search flagged and counted', () => withEnv(async (env) => {
   const file = path.join(env.dir, 'a.ts');
@@ -229,7 +231,7 @@ test('F1: a retry that answers clears the flag; nothing needs attention', () => 
   wait.release(true);
   await until(() => env.seen.log.some((m) => m.includes('caller retry: 0 search(es)')), 'the retry finished');
   const [row] = await env.changeRows();
-  assert.equal(row.finding.callersSearchFailed, false);
+  assert.equal('callersSearchFailed' in row.finding, false, 'absent: not failed');
   assert.equal(classifyRowVerdict(row).level, 4);
   assert.equal(needsAttention(row), false);
   assert.match(env.view().message, /nothing needs attention/);

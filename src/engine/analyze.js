@@ -556,8 +556,10 @@ async function analyze(repo, opts = {}) {
         // The language server did not answer in time: the editor retries these once it is up.
         c.callersRetryable = !c.callersComplete && cs.retryable === true;
         // The search failed and found nothing: a caller retry that answers rebuilds the row
-        // from its own answer, so the flag clears with it.
-        c.callersSearchFailed = searchFailedWithoutCallers(cs, { threw });
+        // from its own answer, so the flag clears with it. Present only when true (absent
+        // reads as false), so results without a failure keep their shape.
+        if (searchFailedWithoutCallers(cs, { threw })) c.callersSearchFailed = true;
+        else delete c.callersSearchFailed;
         c.callers = cs.callers;
         for (const x of cs.callers) {
           x.callSiteUpdates = classifyCallSiteUpdates({

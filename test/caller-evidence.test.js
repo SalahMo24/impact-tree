@@ -443,9 +443,10 @@ test('local analysis records whether each symbol\'s callers are complete', async
     assert.deepEqual([of('broken').callerState, of('broken').callersComplete, of('broken').callersIncompleteReason],
       ['unknown', false, 'language server crashed']);
     // C7 F1: a search that failed (threw, unanswered, or an empty answer that may hide a
-    // failure) and found nothing is flagged; any other unknown, or one with callers, is not.
-    assert.deepEqual(Object.fromEntries(names.map((n) => [n, of(n).callersSearchFailed])),
-      { partial: false, whole: false, broken: true, slow: true, guarded: true, valued: false, slowFound: false });
+    // failure) and found nothing is flagged; any other unknown, or one with callers, is not,
+    // and then the field is absent.
+    assert.deepEqual(Object.fromEntries(names.map((n) => [n, 'callersSearchFailed' in of(n) ? of(n).callersSearchFailed : 'absent'])),
+      { partial: 'absent', whole: 'absent', broken: true, slow: true, guarded: true, valued: 'absent', slowFound: 'absent' });
   } finally { fs.rmSync(repo, { recursive: true, force: true }); }
 });
 
