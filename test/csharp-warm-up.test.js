@@ -386,3 +386,31 @@ test('F2 (review S3): a reload that ends with the tracker\'s "loaded" after an a
   editorTracker.note(SERVER_STATE_LOADED);
   assert.equal(services.isWarm(), false, 'the reload ended: the next caller queries run cold');
 });
+
+test('review N1: an item or reference list asked before a reload and answered after it does not mark the server warm', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'csharp-warm-n1-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'T.cs');
+  fs.writeFileSync(file, CSHARP_SOURCE);
+  /** @type {Array<(v: unknown) => void>} */
+  const held = [];
+  const vscode = {
+    Uri: vscodeStub.Uri,
+    Position: class { constructor(line, character) { Object.assign(this, { line, character }); } },
+    commands: { executeCommand: (name) => {
+      if (name === 'vscode.prepareCallHierarchy' || name === 'vscode.executeReferenceProvider') return new Promise((resolve) => held.push(resolve));
+      return Promise.resolve([]);
+    } },
+  };
+  const services = createVscodeServices({ vscode, repoRoot: dir, clock: createFakeClock() });
+  const doc = { file, side: 'head' };
+  const items = services.prepareCallHierarchy(doc, WARM_AT);
+  const refs = services.references(doc, WARM_AT);
+  for (let i = 0; i < 50 && held.length < 2; i++) await flush();
+  assert.equal(held.length, 2);
+  services.expectReload();
+  held[0]([{ name: 'Warm', uri: vscodeStub.Uri.file(file), range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } }, selectionRange: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } }]);
+  held[1]([{ uri: vscodeStub.Uri.file(file), range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } }]);
+  await Promise.allSettled([items, refs]);
+  assert.equal(services.isServerWarm(), false, 'answers to requests sent before the reload prove nothing about the reloaded server');
+});

@@ -531,8 +531,10 @@ function createVscodeServices({
       const at = editorPosition(doc, pos);
       const maxAttempts = serverWarm ? 1 : retries + 1;
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        // An answer to a request sent before a reload does not make the reloaded server warm (N1).
+        const generation = loadGeneration;
         const items = await prepareItems(at, queryTimeoutMs);
-        if (Array.isArray(items) && items.length) { serverWarm = true; return items; }
+        if (Array.isArray(items) && items.length) { if (generation === loadGeneration) serverWarm = true; return items; }
         if (serverWarm) break;           // the server is up: no hierarchy item for this symbol
         onRetry();
         if (attempt < maxAttempts - 1) await sleep(retryDelayMs * (attempt + 1));
@@ -563,8 +565,9 @@ function createVscodeServices({
         if (unserved(doc)) return null;
         const at = editorPosition(doc, pos);
         for (let attempt = 1; left() > 0; attempt++) {
+          const generation = loadGeneration;
           const items = await prepareItems(at, left());
-          if (Array.isArray(items) && items.length) { serverWarm = true; return items; }
+          if (Array.isArray(items) && items.length) { if (generation === loadGeneration) serverWarm = true; return items; }
           if (serverWarm) return [];
           onRetry();
           await sleep(Math.min(250 * attempt, 2000, left()));
@@ -765,8 +768,9 @@ function createVscodeServices({
    * @param {import('../languages/types').DocRef} doc @param {number} pos
    */
   async function references(doc, pos) {
+    const generation = loadGeneration;
     const locations = await locationsAt('vscode.executeReferenceProvider', doc, pos);
-    if (locations && locations.length) serverWarm = true;
+    if (locations && locations.length && generation === loadGeneration) serverWarm = true;
     return locations;
   }
 
