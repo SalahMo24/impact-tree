@@ -296,6 +296,8 @@
  * @property {(file: string, pos: number) => Promise<string|null>} unseenUsers Asked before
  *   "none": the reason the answer is unknown after all, or null. Never rejects.
  * @property {() => void} clear A new analysis starts: drop what was learnt.
+ * @property {() => void} [beginRetry] A caller retry run starts (no `clear()`): drop what holds
+ *   for one run only (C#: a recorded miss).
  * @property {(file: string, pos: number) => Promise<import('../engine/caller-contract').PathEdgesAnswer>} [pathEdges]
  *   Walk-only edges of the function whose name is at `pos` (TypeScript: the functions that
  *   pass it in a JSX attribute, src/engine/edges-jsx.js). Asked by the impact walk alone,

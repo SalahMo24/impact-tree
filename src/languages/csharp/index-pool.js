@@ -162,7 +162,7 @@ function createCsharpIndexPool(repo, {
     serves: (build) => !disposed && build === serving,
     /**
      * A lookup in the index of build `build`; rejects at once when the pool no longer serves it.
-     * @param {number} build @param {'dispatchOf'|'callersOfWithStatus'|'directCallersOf'|'missedCallersOf'|'typeForLoadCheck'} kind @param {string|null} state @param {any} arg
+     * @param {number} build @param {'dispatchOf'|'callersOfWithStatus'|'directCallersOf'|'missedCallersOf'|'seesCallsOf'|'typeForLoadCheck'} kind @param {string|null} state @param {any} arg
      */
     async query(build, kind, state, arg) {
       if (disposed) throw new Error('the C# syntax index worker was disposed');

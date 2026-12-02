@@ -332,17 +332,22 @@ const segOf = (name) => name.replace(/<(\d+)>$/, '`$1');
  * The index of a set of C# files.
  * @param {Array<{ path: string, text: string }>} sources Repository-relative paths.
  * @param {{ root?: string, scope?: string, notIndexed?: number, partial?: boolean, implicitUsings?: string[],
- *   projects?: string[], projectUsings?: Record<string, string[]>, uiDirs?: string[] }} [options]
+ *   projects?: string[], projectUsings?: Record<string, string[]>, uiDirs?: string[],
+ *   solutions?: string[][], projectRefs?: Record<string, string[]> }} [options]
  *   `root`: the repository's directory (answers name absolute files); `scope`: what was indexed,
  *   for the scope note; `notIndexed`: files left out by the caller's bound; `partial`: the
  *   preview (the files outside the pull request are not read, so no answer is complete);
  *   `implicitUsings`: namespaces every file imports; `projects`: the repository's `.csproj`
  *   paths (a file belongs to the nearest above it, `csharpProjectDir`; none given: every file
  *   is of one project); `projectUsings`: the SDK's implicit usings by project directory;
- *   `uiDirs`: project directories with `.razor`/`.cshtml`/`.xaml` files.
+ *   `uiDirs`: project directories with `.razor`/`.cshtml`/`.xaml` files; `solutions`: per
+ *   solution file (`.sln`, `.slnx`, `.slnf`), the project directories it lists; `projectRefs`:
+ *   per project directory, the project directories its `ProjectReference`s name (both for the
+ *   editor's cross-check and load check, `loadedWith`).
  */
 function createCsharpSyntacticIndex(sources, {
   root = '', scope = 'the indexed files', notIndexed = 0, partial = false, implicitUsings = [], projects = [], projectUsings = {}, uiDirs = [],
+  solutions = [], projectRefs = {},
 } = {}) {
   const { collectCsharpSymbols, csharpProjectDir } = require('./provider');
   /** @type {Map<string, FileRec>} */
@@ -425,25 +430,6 @@ function createCsharpSyntacticIndex(sources, {
     return out;
   }
 
-  /**
-   * The spans of `text` inside any `#if` … `#endif` (the active branch too, from the `#if`
-   * line to its `#endif` line): code there is compiled or not by the configuration (`DEBUG`,
-   * a target framework), which the index does not know (review S4). A `#` line in a
-   * multi-line string counts as a directive here: a span too many, never one too few.
-   * @param {string} text @returns {Array<[number, number]>} outermost spans, in order
-   */
-  function conditionalSpans(text) {
-    if (!/#\s*if/.test(text)) return [];
-    /** @type {Array<[number, number]>} */
-    const spans = [];
-    let depth = 0;
-    let start = 0;
-    for (const m of text.matchAll(/^[ \t]*#[ \t]*(if|endif)\b[^\n]*/gm)) {
-      if (m[1] === 'if') { if (depth++ === 0) start = /** @type {number} */ (m.index); } else if (depth > 0 && --depth === 0) spans.push([start, /** @type {number} */ (m.index) + m[0].length]);
-    }
-    if (depth > 0) spans.push([start, text.length]);
-    return spans;
-  }
 
   /** @param {string} rel @param {string} text @returns {FileRec|null} */
   function parseFile(rel, text) {
@@ -2609,46 +2595,126 @@ function createCsharpSyntacticIndex(sources, {
   }
 
   /**
-   * The cross-check's query (C7 F3, review S5/S8): `directCallersOf`'s rows in files not in
-   * `seen` (the files the server's answer has a caller in), test files left out unless
-   * `withTests`, at most `cap` rows (by file, then position; `more`: how many past it), each
-   * with its project directory (`csharpProjectDir`, '' without projects). `seenProjects`:
-   * the project directories of the `seen` files the index has; `targetProject`: `file`'s
-   * (null when the index does not have it). So the editor sends the
-   * worker a file list and gets back a bounded list, not every direct caller.
+   * The cross-check's query (C7 F3, review S5/S8/FP3/FP4): `directCallersOf`'s rows in files
+   * not in `seen` (the files the server's answer has a caller in; compared by `keyOf`), in a
+   * project loaded with `file`'s (`loadedWith`: decided from the solution files, not from
+   * which answers came first), test files left out unless `withTests`; at most `cap` rows (by
+   * file, then position; `more`: how many past it, after those filters). `unloaded`: rows left
+   * out as in a project not loaded with `file`'s. So the editor sends the worker a file list
+   * and gets back a bounded list, not every direct caller.
    * @param {{ file: string, pos: number, seen?: string[], withTests?: boolean, cap?: number }} target
-   * @returns {{ rows: Array<import('../types').SyntacticCaller & { project: string }>, more: number, seenProjects: string[], targetProject: string|null }}
+   * @returns {{ rows: Array<import('../types').SyntacticCaller & { project: string }>, more: number, unloaded: number }}
    */
   function missedCallersOf({ file, pos, seen = [], withTests = true, cap = 200 }) {
     const { isTestPath } = require('../../engine/diff');
-    const seenSet = new Set(seen);
-    const all = directCallersOf({ file, pos })
-      .filter((c) => !seenSet.has(c.file))
+    const seenKeys = new Set(seen.map(keyOf));
+    const target = recOf(file);
+    const loaded = loadedWith(projectOfFile(file));
+    let unloaded = 0;
+    const all = directCallersOf({ file: target ? target.file : file, pos })
+      .filter((c) => !seenKeys.has(keyOf(c.file)))
       .map((c) => ({ c, rec: /** @type {FileRec} */ (byFile.get(c.file)) }))
       .filter(({ rec }) => rec && (withTests || !isTestPath(rec.rel)))
-      .sort((a, b) => (a.c.file < b.c.file ? -1 : a.c.file > b.c.file ? 1 : a.c.pos - b.c.pos));
+      .filter(({ rec }) => loaded(rec.project) || (unloaded++, false))
+      .sort((x, y) => (x.c.file < y.c.file ? -1 : x.c.file > y.c.file ? 1 : x.c.pos - y.c.pos));
+    return { rows: all.slice(0, cap).map(({ c, rec }) => ({ ...c, project: rec.project })), more: Math.max(0, all.length - cap), unloaded };
+  }
+
+  // Paths as the editor's answers write them may differ from the index's in case and
+  // separators on Windows (`c:\\…` from the editor, `C:\\…` from git; review FP4): compared
+  // by `keyOf`, which folds case where paths are Windows paths.
+  const windows = process.platform === 'win32' || /^[A-Za-z]:[\\/]/.test(root);
+  /** @param {string} f */
+  const keyOf = (f) => { const k = f.replace(/\\/g, '/'); return windows ? k.toLowerCase() : k; };
+  /** @type {Map<string, FileRec>|null} */
+  let byKey = null;
+  /** @param {string} f @returns {FileRec|undefined} */
+  function recOf(f) {
+    if (!byKey) { byKey = new Map(); for (const rec of byFile.values()) byKey.set(keyOf(rec.file), rec); }
+    return byFile.get(f) || byKey.get(keyOf(f));
+  }
+  /** @param {string} f @returns {string} `f`'s project directory, read or derived. */
+  function projectOfFile(f) {
+    const rec = recOf(f);
+    if (rec) return rec.project;
+    const rel = root ? path.relative(root, f).split(path.sep).join('/') : f;
+    return projectOf(rel.replace(/\\/g, '/'));
+  }
+  /**
+   * Which projects the C# extension has loaded when it has loaded `own` (review FP1, FP3):
+   * those a solution file that lists `own` also lists (`own` too). With no solution file in
+   * the repository, the extension opens every project: all. With solution files that do not
+   * list `own`, none: `own` is outside the opened solution, so the server answers its file
+   * alone and no omission is evidence. Stable for the index, unlike what the answers show.
+   * Residual: with several solution files, one the extension did not open may list both.
+   * @param {string} own @returns {(project: string) => boolean}
+   */
+  function loadedWith(own) {
+    if (!solutions.length) return () => true;
     /** @type {Set<string>} */
-    const seenProjects = new Set();
-    for (const f of seenSet) { const rec = byFile.get(f); if (rec) seenProjects.add(rec.project); }
-    const target = byFile.get(file);
-    return {
-      rows: all.slice(0, cap).map(({ c, rec }) => ({ ...c, project: rec.project })), more: Math.max(0, all.length - cap),
-      seenProjects: [...seenProjects], targetProject: target ? target.project : null,
-    };
+    const peers = new Set();
+    for (const list of solutions) if (list.includes(own)) for (const p of list) peers.add(p);
+    return (p) => peers.has(p);
+  }
+  /** @param {string} own @returns {Set<string>} The projects `own` references, directly or not. */
+  function referencedBy(own) {
+    /** @type {Set<string>} */
+    const out = new Set();
+    const stack = [...(projectRefs[own] || [])];
+    while (stack.length) {
+      const p = /** @type {string} */ (stack.pop());
+      if (out.has(p) || p === own) continue;
+      out.add(p);
+      stack.push(...(projectRefs[p] || []));
+    }
+    return out;
+  }
+  /** @param {FileRec} rec @param {number} pos Whether `pos` is inside an `#if` region of `rec`. */
+  const inConditional = (rec, pos) => rec.conditional.some(([a, b]) => pos >= a && pos < b);
+
+  /**
+   * Whether the server's empty answer for the method at `pos` should have held a caller
+   * (review M1, FP2): the index lists a direct call, or, with `askedInterface`, a call through
+   * an interface, that the cross-check would count too: a call site outside every `#if`
+   * region, in a project loaded with the method's (`loadedWith`), and, without `withTests`,
+   * not in a test file. A call through a base is never evidence (Roslyn's override query does
+   * not list it). Residual: a call the index cannot tell between same-arity overloads counts
+   * for each of them.
+   * @param {{ file: string, pos: number, name: string, className: string|null, askedInterface: boolean, withTests: boolean }} target
+   * @returns {boolean}
+   */
+  function seesCallsOf({ file, pos, name, className, askedInterface, withTests }) {
+    const { isTestPath } = require('../../engine/diff');
+    const target = recOf(file);
+    const loaded = loadedWith(projectOfFile(file));
+    const answer = callersOfWithStatus({ file: target ? target.file : file, pos, name, className });
+    return answer.callers.some((c) => {
+      const rec = recOf(c.file);
+      if (!rec || !(!c.via || (c.via === 'interface' && askedInterface))) return false;
+      if (!withTests && isTestPath(rec.rel)) return false;
+      return loaded(rec.project) && c.callSites.some((site) => !inConditional(rec, site.start));
+    });
   }
 
   /**
-   * A type for the load check (review S6): one declared once in the index by simple name (so
-   * a workspace symbol search for it is not ambiguous), not partial, generated, nested, in a
-   * test file or a Razor/XAML project, in a project directory other than `file`'s. The first
-   * by path, then position. Null when every type is in `file`'s project (one project).
+   * A type for the load check (review S6, FP1): one the server must have loaded if it loaded
+   * `file`'s project, and that a workspace symbol search finds by name alone. It is declared
+   * once in the index by simple name, not partial, generated, nested, generic, in a test file,
+   * a Razor/XAML project or inside an `#if` region (a target framework may compile it out);
+   * in a project other than `file`'s that is loaded with it (`loadedWith`) and, without
+   * solution files, that `file`'s project references. Preferred: a project `file`'s
+   * references, then the longest name (a short one matches many symbols fuzzily, N6), then
+   * by path. Null when there is none: the check is skipped, never failed.
    * @param {{ file: string }} target
    * @returns {{ name: string, file: string, project: string }|null}
    */
   function typeForLoadCheck({ file }) {
     const { isTestPath } = require('../../engine/diff');
-    const own = byFile.get(file);
-    const ownProject = own ? own.project : projectOf(root ? path.relative(root, file).split(path.sep).join('/') : file);
+    const ownProject = projectOfFile(file);
+    const loaded = loadedWith(ownProject);
+    const refs = referencedBy(ownProject);
+    /** @param {string} p */
+    const eligible = (p) => p !== ownProject && loaded(p) && (solutions.length > 0 || refs.has(p));
     /** @type {Map<string, number>} */
     const count = new Map();
     /** @type {Array<{ name: string, file: string, project: string, pos: number }>} */
@@ -2660,16 +2726,18 @@ function createCsharpSyntacticIndex(sources, {
       for (const t of list) {
         count.set(t.simple, (count.get(t.simple) || 0) + (t.parts.length ? 1 : 0));
         const rec = t.parts[0];
-        if (!rec || t.parts.length !== 1 || t.partial || t.generated || t.outer || t.arity || rec.ui || t.project === ownProject || isTestPath(rec.rel)) continue;
+        if (!rec || t.parts.length !== 1 || t.partial || t.generated || t.outer || t.arity || rec.ui || !eligible(t.project) || isTestPath(rec.rel)) continue;
+        if (inConditional(rec, t.namePos)) continue;
         candidates.push({ name: t.simple, file: rec.file, project: t.project, pos: t.namePos });
       }
     }
-    candidates.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : a.pos - b.pos));
+    const rank = (/** @type {{ project: string }} */ c) => (refs.has(c.project) ? 0 : 1);
+    candidates.sort((x, y) => rank(x) - rank(y) || y.name.length - x.name.length || (x.file < y.file ? -1 : x.file > y.file ? 1 : x.pos - y.pos));
     const pick = candidates.find((c) => count.get(c.name) === 1);
     return pick ? { name: pick.name, file: pick.file, project: pick.project } : null;
   }
 
-  return { symbolAt, callersOfWithStatus, directCallersOf, missedCallersOf, typeForLoadCheck, unresolvedCallsTo, size: byFile.size, skipped, scopeNote, byFile, undeclaredBase, targetsAt, dispatchOf };
+  return { symbolAt, callersOfWithStatus, directCallersOf, missedCallersOf, seesCallsOf, typeForLoadCheck, unresolvedCallsTo, size: byFile.size, skipped, scopeNote, byFile, undeclaredBase, targetsAt, dispatchOf };
 }
 
 /**

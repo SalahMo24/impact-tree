@@ -242,7 +242,7 @@ function indexRepository(ctx, changed) {
     const sources = /** @type {Array<{ path: string, text: string }>} */ ([...changedPaths].map((rel) => ({ path: rel, text: read(rel) })).filter((s) => s.text != null));
     return createCsharpSyntacticIndex(sources, { root: ctx.repo, scope: `the changed files only (the repository's files could not be listed; ${sources.length} C# file(s) indexed)`, partial: true });
   }
-  const { projects, listed, usingsByProject, uiDirs } = repoFiles;
+  const { projects, listed, usingsByProject, uiDirs, solutions, projectRefs } = repoFiles;
   const names = new Set(changed.map((c) => c.simpleName));
   const changedDirs = [...changedPaths].map((rel) => csharpProjectDir(rel, projects));
   const picked = pickRepositoryFiles(listed, read, {
@@ -252,7 +252,7 @@ function indexRepository(ctx, changed) {
     ? `the repository's changed projects and the files that mention a changed name (${picked.sources.length} of ${listed.length} C# file(s) indexed: over the bound of ${REPO_MAX_FILES} files or ${REPO_MAX_BYTES / 1024 / 1024} MiB)`
     : `the repository (${picked.sources.length} C# file(s) indexed)`;
   return createCsharpSyntacticIndex(picked.sources, {
-    root: ctx.repo, scope, notIndexed: picked.notIndexed, partial: picked.bounded, projects, projectUsings: usingsByProject, uiDirs,
+    root: ctx.repo, scope, notIndexed: picked.notIndexed, partial: picked.bounded, projects, projectUsings: usingsByProject, uiDirs, solutions, projectRefs,
   });
 }
 
@@ -274,11 +274,11 @@ function listRepositoryCsharp(repo, git) {
   if (out == null) return null;
   const all = [...new Set(String(out).split('\0').filter(Boolean))];
   const projects = all.filter((rel) => /\.csproj$/i.test(rel));
-  const { usingsByProject, uiDirs } = projectFacts(projects, all, readerOf(repo));
+  const { usingsByProject, uiDirs, solutions, projectRefs } = projectFacts(projects, all, readerOf(repo));
   const listed = all
     .filter((rel) => csharpRules.handles(rel) && !path.posix.dirname(rel).split('/').some((d) => NOT_SOURCE_DIRS.has(d)))
     .flatMap((rel) => { try { return [{ path: rel, size: fs.statSync(path.join(repo, rel)).size }]; } catch { return []; } });
-  return { projects, listed, usingsByProject, uiDirs };
+  return { projects, listed, usingsByProject, uiDirs, solutions, projectRefs };
 }
 
 /**
@@ -297,7 +297,7 @@ function indexRepositoryWithin(repo, git, { maxFiles, maxBytes, label = 'the edi
   const { pickRepositoryFiles } = require('../repository-files');
   const repoFiles = listRepositoryCsharp(repo, git);
   if (!repoFiles) return { index: null, files: 0, bytes: 0, reason: 'git could not list the repository\'s files' };
-  const { projects, listed, usingsByProject, uiDirs } = repoFiles;
+  const { projects, listed, usingsByProject, uiDirs, solutions, projectRefs } = repoFiles;
   const bytes = listed.reduce((n, f) => n + f.size, 0);
   const mib = (/** @type {number} */ n) => `${Math.round((n / 1024 / 1024) * 10) / 10} MiB`;
   if (listed.length > maxFiles || bytes > maxBytes) {
@@ -308,7 +308,7 @@ function indexRepositoryWithin(repo, git, { maxFiles, maxBytes, label = 'the edi
   }
   const picked = pickRepositoryFiles(listed, readerOf(repo), { changedPaths: new Set(), names: new Set(), maxFiles, maxBytes, maxFileBytes: MAX_FILE_BYTES });
   const index = createCsharpSyntacticIndex(picked.sources, {
-    root: repo, scope: `the repository (${picked.sources.length} C# file(s) indexed)`, notIndexed: picked.notIndexed, projects, projectUsings: usingsByProject, uiDirs,
+    root: repo, scope: `the repository (${picked.sources.length} C# file(s) indexed)`, notIndexed: picked.notIndexed, projects, projectUsings: usingsByProject, uiDirs, solutions, projectRefs,
   });
   return { index, files: listed.length, bytes, reason: null };
 }
@@ -350,7 +350,87 @@ function projectFacts(projects, all, read) {
   /** @type {Set<string>} */
   const uiDirs = new Set();
   for (const rel of all) if (UI_FILE.test(rel)) uiDirs.add(csharpProjectDir(rel, projects));
-  return { usings: [...usings], usingsByProject, uiDirs: [...uiDirs] };
+  // Review FP1/FP3: the projects each solution file lists, and each project's references.
+  const known = new Set(projects);
+  /** @type {string[][]} */
+  const solutions = [];
+  for (const rel of all) {
+    if (!SOLUTION_FILE.test(rel)) continue;
+    const listed = solutionProjects(rel, read(rel) || '').filter((p) => known.has(p));
+    if (listed.length) solutions.push([...new Set(listed.map(projectDirOf))]);
+  }
+  /** @type {Record<string, string[]>} */
+  const projectRefs = {};
+  for (const p of projects) {
+    const refs = projectReferences(p, read(p) || '').filter((r) => known.has(r)).map(projectDirOf);
+    if (refs.length) projectRefs[projectDirOf(p)] = [...new Set([...(projectRefs[projectDirOf(p)] || []), ...refs])];
+  }
+  return { usings: [...usings], usingsByProject, uiDirs: [...uiDirs], solutions, projectRefs };
+}
+
+const SOLUTION_FILE = /\.(sln|slnx|slnf)$/i;
+
+/** @param {string} csproj A project file's repository path. @returns {string} Its directory ('' at the root). */
+function projectDirOf(csproj) {
+  const d = path.posix.dirname(csproj);
+  return d === '.' ? '' : d;
+}
+
+/**
+ * A path written in a solution or project file (`\` or `/`, relative to `dir`) as a
+ * repository path; null when it leaves the repository or uses an MSBuild property. Pure.
+ * @param {string} dir @param {string} written
+ */
+function repoPathOf(dir, written) {
+  if (/\$\(/.test(written)) return null;
+  const rel = path.posix.normalize(path.posix.join(dir, written.trim().replace(/\\/g, '/')));
+  return rel.startsWith('../') || rel === '..' || path.posix.isAbsolute(rel) ? null : rel;
+}
+
+/**
+ * The `.csproj` paths a solution file lists, as repository paths: a `.sln`'s `Project(...)`
+ * lines, a `.slnx`'s `<Project Path=…>`, a `.slnf`'s `solution.projects` (relative to its
+ * `solution.path`). Pure.
+ * @param {string} rel The solution file's repository path. @param {string} text
+ * @returns {string[]}
+ */
+function solutionProjects(rel, text) {
+  const dir = projectDirOf(rel);
+  /** @type {string[]} */
+  let written = [];
+  /** @type {string} */
+  let base = dir;
+  if (/\.slnf$/i.test(rel)) {
+    try {
+      const json = JSON.parse(text.replace(/^\uFEFF/, ''));
+      const sln = json && json.solution;
+      written = Array.isArray(sln && sln.projects) ? sln.projects.filter((/** @type {unknown} */ x) => typeof x === 'string') : [];
+      if (sln && typeof sln.path === 'string') base = path.posix.dirname(repoPathOf(dir, sln.path) || rel);
+      if (base === '.') base = '';
+    } catch { return []; }
+  } else if (/\.slnx$/i.test(rel)) {
+    for (const m of text.matchAll(/<Project\b[^>]*\bPath\s*=\s*"([^"]+\.csproj)"/gi)) written.push(m[1]);
+  } else {
+    for (const m of text.matchAll(/^Project\("[^"]*"\)\s*=\s*"[^"]*",\s*"([^"]+\.csproj)"/gim)) written.push(m[1]);
+  }
+  return /** @type {string[]} */ (written.map((w) => repoPathOf(base, w)).filter(Boolean));
+}
+
+/**
+ * The `.csproj` paths a project file's `<ProjectReference Include=…>` items name, as
+ * repository paths. Pure.
+ * @param {string} rel The project file's repository path. @param {string} text
+ * @returns {string[]}
+ */
+function projectReferences(rel, text) {
+  const dir = projectDirOf(rel);
+  /** @type {string[]} */
+  const out = [];
+  for (const m of text.matchAll(/<ProjectReference\b[^>]*\bInclude\s*=\s*"([^"]+)"/gi)) {
+    const p = repoPathOf(dir, m[1]);
+    if (p) out.push(p);
+  }
+  return out;
 }
 
 // How long the editor's probe waits for the C# extension to finish loading the projects, in
