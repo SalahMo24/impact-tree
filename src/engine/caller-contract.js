@@ -1,8 +1,9 @@
 // @ts-check
 'use strict';
 // The answer every caller resolver gives: the TypeScript language service, the editor's
-// call hierarchy, the syntactic PR index and the module-caller wrapper. Contracts only;
-// each adapter implements them its own way.
+// call hierarchy, the syntactic PR index and the module-caller wrapper. Contracts, each
+// adapter implementing them its own way, plus the one reading of a failed search
+// (`searchFailedWithoutCallers`) that both analyses apply.
 
 /**
  * One function or method that calls the queried symbol.
@@ -30,6 +31,16 @@
  * @property {string} [reason] Present whenever `complete` is false.
  * @property {boolean} [retryable] True when the search did not finish because the language
  *   server did not answer in time or was not ready; the same query may succeed later.
+ * @property {boolean} [emptyMayHideFailure] True when the language says an empty answer may
+ *   hide a failed query (C#'s empty-answer guard), so no caller found is not evidence that
+ *   none exists. Only on an incomplete answer.
+ * @property {string} [notice] A review-level notice the language asks for with this answer
+ *   (C#: its server missed callers the syntax index found, so its projects may not have
+ *   loaded). Only on an incomplete answer; the engine adds each distinct one to the
+ *   review's warnings once.
+ * @property {string} [languageWide] With `notice`: a reason that puts every answer of this
+ *   answer's language in the analysis in doubt (C#: its server missed callers or failed the
+ *   load check, review S6). The engine makes the language's other answers incomplete with it.
  */
 
 /**
@@ -45,6 +56,9 @@
  * @property {boolean} complete
  * @property {string} [reason] Present whenever `complete` is false.
  * @property {boolean} [retryable] As in CallerAnswer.
+ * @property {boolean} [emptyMayHideFailure] As in CallerAnswer.
+ * @property {string} [notice] As in CallerAnswer.
+ * @property {string} [languageWide] As in CallerAnswer.
  */
 
 /**
@@ -72,4 +86,33 @@
  *   every call site of them was followed and none uses it.
  */
 
-module.exports = {};
+/**
+ * Whether a caller search failed and found no caller (C7 F1): the answer is `unknown` with
+ * no caller, and either the resolver threw (`threw`), the server did not answer in time or
+ * was still loading (`retryable`; in the editor it counts once its one caller retry gave
+ * up or was skipped: `callerSearchFailedNow`),
+ * or the language marked the empty answer as possibly hiding a failed query
+ * (`emptyMayHideFailure`). An unknown answer for any other reason (a value use, a DI
+ * construction, a property, a syntax-only scope, not computed) is not a failed search, and
+ * an answer with callers never is. The tree counts such a change as needing attention.
+ * @param {{ state: string, callers: unknown[], complete: boolean, retryable?: boolean, emptyMayHideFailure?: boolean }} cs
+ * @param {{ threw?: boolean }} [options]
+ * @returns {boolean}
+ */
+function searchFailedWithoutCallers(cs, { threw = false } = {}) {
+  if (cs.state !== 'unknown' || cs.callers.length || cs.complete === true) return false;
+  return threw || cs.retryable === true || cs.emptyMayHideFailure === true;
+}
+
+/**
+ * Whether a change's caller search counts as failed now (review S1): the engine's
+ * `callersSearchFailed`, unless the editor's one caller retry is still to ask it again
+ * (`callerRetryPending`, set by the session until the retry gives up, is skipped or
+ * answers). Where there is no retry (the CLI, the PR preview) the engine's flag is final.
+ * Every reader (the tree's verdict, card facts, MCP) goes through this.
+ * @param {{ callersSearchFailed?: boolean, callerRetryPending?: boolean }} change
+ * @returns {boolean}
+ */
+const callerSearchFailedNow = (change) => change.callersSearchFailed === true && change.callerRetryPending !== true;
+
+module.exports = { searchFailedWithoutCallers, callerSearchFailedNow };

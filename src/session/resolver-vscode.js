@@ -43,6 +43,8 @@ function createVscodeResolver({
     inheritedDropped: 0, unseenUsers: 0, valueUsesDropped: 0, callerTargetQueries: 0, pathEdgeQueries: 0,
     // Call-hierarchy answers served from another query at the same position (`hierarchyAt`).
     hierarchyShared: 0,
+    // Caller-target asks served by the target memo (`askTarget`) instead of the server.
+    targetAnswersShared: 0,
   });
   const stats = initialStats();
   // Validates the deadlines and budgets (see createVscodeServices for each one's range and
@@ -54,14 +56,18 @@ function createVscodeResolver({
   });
   /** Every file this resolver is asked about is the one on disk. */
   const headDoc = (file) => ({ file, side: 'head' });
-  // Cache: complete caller answers (`cache`) and how each query ended (`queryStates`).
-  // Owner: this resolver, which the session keeps for the window (`session.resolver`,
-  // created in src/session/readiness.js). Key: target file#position and whether tests were
-  // searched. The repository, TypeScript module and the inherited-member setting are
-  // fixed when the resolver is created, and files are assumed not to change during an
-  // analysis. Invalidation: the session calls `clear()` at the start of every local
-  // analysis; `invalidate(file)` drops the entries naming a file. An incomplete answer
-  // is never cached. Disposal: `session.dispose()` drops the resolver and with it both maps.
+  // Cache: caller answers that hold for the analysis (`cache`) and how each query ended
+  // (`queryStates`). Owner: this resolver, which the session keeps for the window
+  // (`session.resolver`, created in src/session/readiness.js). Key: target file#position and
+  // whether tests were searched. The repository, TypeScript module and the inherited-member
+  // setting are fixed when the resolver is created, and files are assumed not to change
+  // during an analysis. Invalidation: the session calls `clear()` at the start of every
+  // local analysis (not before a caller retry run); `invalidate(file)` drops the entries
+  // naming a file. A cached answer is complete, or answered but incomplete with a lasting
+  // reason (`applyCallerExtras`' `lasting`: the language's `moreCallers` said so, S8); any
+  // other incomplete answer is never cached, so a retry run asks it again. Disposal:
+  // `session.dispose()` drops the resolver and with it these maps.
+  /** @type {Map<string, import('../engine/caller-contract').CallerAnswer>} */
   const cache = new Map();
   const queryStates = new Map();
   // Cache: the server's call-hierarchy answer at a position, before any language extras,
@@ -72,7 +78,8 @@ function createVscodeResolver({
   // one that is not is dropped when it settles, so asking again can still succeed.
   // Bound: MAX_CACHED_HIERARCHIES entries; past it answers are not kept (asked again).
   // Reset: `clear()`, `expectReload()`; `invalidate(file)` drops the file's positions.
-  // A retry run (session.js, `retry`) does not clear: its ready answers stand, as `cache`'s do.
+  // Caller targets (`askTarget`, `askAt`) are asked through it too. A caller retry run
+  // (`beginRetry()`) clears it: an answer given while the server reloaded may be partial.
   /** @type {Map<string, { asked: Promise<any>, warm: boolean, settled: boolean }>} */
   const hierarchies = new Map();
   // Clearing starts a new analysis. The editor cannot cancel an older query, so its
@@ -111,16 +118,13 @@ function createVscodeResolver({
     const key = `${file}#${pos}`;
     const warm = services.isWarm();
     const known = hierarchies.get(key);
-    if (known && (known.settled || known.warm === warm)) {
-      stats.hierarchyShared++;
-      return known.asked.then((answer) => ({ answer, shared: true }));
-    }
+    if (known && (known.settled || known.warm === warm)) return { asked: known.asked, shared: true };
     const asked = queryHierarchy(services, headDoc(file), pos, options);
     const entry = { asked, warm, settled: false };
     if (hierarchies.size < MAX_CACHED_HIERARCHIES || hierarchies.has(key)) hierarchies.set(key, entry);
     const forget = () => { if (hierarchies.get(key) === entry) hierarchies.delete(key); };
     asked.then((a) => { if (a && a.ready) entry.settled = true; else forget(); }, forget);
-    return asked.then((answer) => ({ answer, shared: false }));
+    return { asked, shared: false };
   }
 
   async function warmUp(file, pos, options) {
@@ -131,8 +135,25 @@ function createVscodeResolver({
     return warm;
   }
 
-  // `complete: false` means the query did not finish, so `callers` may be missing some or
-  // all of them. Only complete answers are cached, so asking again can still succeed.
+  /**
+   * A caller target's call-hierarchy answer, shared for the analysis (`hierarchyAt`).
+   * @param {string} file @param {number} pos
+   * @param {{ retryRejected: ((reason: string) => boolean)|null, gate: any }} options
+   * @returns {Promise<import('../languages/callers-from-hierarchy').HierarchyQuery>}
+   */
+  function askTarget(file, pos, options) {
+    const { asked, shared } = hierarchyAt(file, pos, options);
+    // Server queries only: an answer from another query is `targetAnswersShared`.
+    if (shared) stats.targetAnswersShared++;
+    else stats.callerTargetQueries++;
+    return asked;
+  }
+
+
+  // `complete: false` means the query did not finish or cannot list every caller, so
+  // `callers` may be missing some or all of them. Complete answers are cached, and
+  // incomplete ones only when their reason is lasting (S8), so asking again can still
+  // succeed for any other.
   /** @returns {Promise<import('../engine/caller-contract').CallerAnswer>} */
   async function incomingWithStatus(file, pos, withTests = true) {
     const startedGeneration = generation;
@@ -140,15 +161,20 @@ function createVscodeResolver({
     const languageExtras = extrasFor(file);
     const extras = languageExtras?.query(file, pos) ?? null;
     const key = `${withTests ? 'A' : 'P'}${file}#${pos}`;
-    if (cache.has(key)) { stats.cacheHits++; return { callers: cache.get(key), complete: true }; }
+    const cached = cache.get(key);
+    if (cached) { stats.cacheHits++; return { ...cached, callers: cached.callers.slice() }; }
     // A production-only answer is the all-callers answer without its test callers, so a
     // query the resolve phase already made (the impact walk asks every changed function
-    // again, without tests) is served from it: a finished one by filtering, an unfinished
-    // one by repeating how it ended. Asking the server again would cost the same round
-    // trip, and for a query that timed out, the same timeout a second time.
+    // again, without tests) is served from it: a cached one (complete, or incomplete for a
+    // lasting reason, which it keeps) by filtering, an unfinished one by repeating how it
+    // ended. Asking the server again would cost the same round trip, and for a query that
+    // timed out, the same timeout a second time. An incomplete A keeps its reasons, also one
+    // only a test caller caused (a value use, an outside-repo caller): P may read more
+    // incomplete than asked alone would; never less.
     if (!withTests) {
+      const all = cache.get(`A${file}#${pos}`);
+      if (all) { stats.cacheHits++; return { ...all, callers: all.callers.filter((c) => !c.test) }; }
       const allKey = `A${file}#${pos}`;
-      if (cache.has(allKey)) { stats.cacheHits++; return { callers: cache.get(allKey).filter((c) => !c.test), complete: true }; }
       const ended = queryStates.get(allKey);
       if (ended && !ended.ready) {
         stats.cacheHits++;
@@ -162,7 +188,10 @@ function createVscodeResolver({
     if (isHandler) stats.cqrsSuppressed++;
     const retryRejected = languageExtras?.retryRejected ?? null;
     const gate = languageExtras?.queryGate ?? null;
-    const { answer, shared } = isHandler ? { answer: { ready: true, rows: [] }, shared: false } : await hierarchyAt(file, pos, { retryRejected, gate });
+    const got = isHandler ? { asked: Promise.resolve({ ready: true, rows: [] }), shared: false } : hierarchyAt(file, pos, { retryRejected, gate });
+    if (got.shared) stats.hierarchyShared++;
+    const answer = await got.asked;
+    const { shared } = got;
     if (startedGeneration !== generation) return staleAnswer();
     const { ready } = answer;
     // The query stats count server round trips: an answer shared from another query at
@@ -182,11 +211,10 @@ function createVscodeResolver({
     // `filter` drops what the server over-reports; `moreCallers` adds what it cannot see.
     const applied = await applyCallerExtras(answer, {
       extras: languageExtras, query: extras, file, pos, withTests,
-      askAt: (f, p) => hierarchyAt(f, p, { retryRejected, gate }).then((r) => r.answer),
+      askAt: (f, p) => askTarget(f, p, { retryRejected, gate }),
       isStale: () => startedGeneration !== generation,
     });
     if (applied.stale) return staleAnswer();
-    stats.callerTargetQueries += applied.targetsAsked;
     const result = applied.answer;
     // `applied.ready`: every query answered (the main one, and each caller target's).
     if (!applied.ready) {
@@ -201,7 +229,8 @@ function createVscodeResolver({
     // Python's callers that only use the function as a value.
     if (extras) stats[languageExtras ? languageExtras.droppedStat : 'inheritedDropped'] += applied.dropped;
     stats.cqrsEdges += applied.added;
-    if (result.complete) cache.set(key, result.callers);
+    // Kept: a complete answer, or an incomplete one whose reason lasts the analysis (S8).
+    if (result.complete || applied.lasting) cache.set(key, { ...result, callers: result.callers.slice() });
     return result;
   }
 
@@ -279,6 +308,15 @@ function createVscodeResolver({
       // A reference list at any position may name the file, so all of them are dropped.
       services.forgetReferences();
       for (const k of [...queryStates.keys()]) if (k.slice(1).startsWith(`${file}#`)) queryStates.delete(k);
+    },
+    /**
+     * A caller retry run starts (src/session/session.js): the answers stay, but caller
+     * targets are asked again with the queries that did not finish.
+     */
+    beginRetry() {
+      hierarchies.clear();
+      // A language's run-wide evidence (C#: a recorded miss, review FP5) is the retry's own.
+      for (const extras of extrasByLanguage.values()) if (extras.beginRetry) extras.beginRetry();
     },
     clear() {
       generation++;

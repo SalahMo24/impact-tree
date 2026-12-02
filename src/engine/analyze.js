@@ -13,6 +13,7 @@ const { changedSymbolKeys } = require('./changed-symbols');
 const { seedRoots, nestedIds, blastRadius, buildTree } = require('./forest');
 const { readLineOfOffset, clearVirtualText } = require('./textpos');
 const { classifyCallSiteUpdates, classifyCallerUpdateState } = require('./call-sites');
+const { searchFailedWithoutCallers } = require('./caller-contract');
 const { mapLimit } = require('./concurrency');
 const { validateConcurrency, validateReachDepth } = require('./settings');
 const { throwIfCancelled, isAnalysisCancelled } = require('./cancellation');
@@ -416,6 +417,14 @@ async function analyze(repo, opts = {}) {
   throwIfCancelled(signal);
   const git = makeGit(repo, { objectDirs: opts.objectDirs });
   const warnings = [];
+  // The notices caller answers asked for (`CallerState.notice`), each with how many changes
+  // carried it; added to `warnings` once callers are resolved.
+  /** @type {Map<string, number>} */
+  const answerNotices = new Map();
+  // Review S6: per language id, a reason one of its answers said holds for all of them
+  // (`CallerState.languageWide`) and that answer's notice; applied after callers resolve.
+  /** @type {Map<string, { reason: string, notice: string, name: string }>} */
+  const languageWide = new Map();
   const depth = validateReachDepth(opts.depth, warnings);
   const concurrency = validateConcurrency(opts.concurrency, warnings);
   // Per-run cache. The extension host lives for hours: text a Tier A preview registered
@@ -541,9 +550,11 @@ async function analyze(repo, opts = {}) {
       report({ phase: 'resolve', component: comp, done: 0, total: changed.length });
       await mapLimit(changed, concurrency, async (c) => {
         let cs;
+        let threw = false;
         try {
           cs = await resolver.callerState(c.file, c.namePos, { isConstructor: c.isConstructor });
         } catch (e) {
+          threw = true;
           cs = { state: 'unknown', callers: [], complete: false, reason: (e && e.message) || 'caller resolution failed' };
           warnings.push(`caller resolution failed for ${c.label} (${c.relPath}): ${e && e.message}`);
         }
@@ -552,6 +563,18 @@ async function analyze(repo, opts = {}) {
         c.callersIncompleteReason = c.callersComplete ? null : cs.reason ?? null;
         // The language server did not answer in time: the editor retries these once it is up.
         c.callersRetryable = !c.callersComplete && cs.retryable === true;
+        // The search failed and found nothing: a caller retry that answers rebuilds the row
+        // from its own answer, so the flag clears with it. Present only when true (absent
+        // reads as false), so results without a failure keep their shape.
+        if (searchFailedWithoutCallers(cs, { threw })) c.callersSearchFailed = true;
+        else delete c.callersSearchFailed;
+        // A notice the language asked for with this answer (C#: its server missed callers the
+        // syntax index found): one warning per distinct notice, with how many changes, below.
+        if (!c.callersComplete && typeof cs.notice === 'string') answerNotices.set(cs.notice, (answerNotices.get(cs.notice) || 0) + 1);
+        if (!c.callersComplete && typeof cs.notice === 'string' && typeof cs.languageWide === 'string') {
+          const lang = languageFor(c.relPath || relOf(c.file));
+          if (lang && !languageWide.has(lang.id)) languageWide.set(lang.id, { reason: cs.languageWide, notice: cs.notice, name: lang.displayName || lang.id });
+        }
         c.callers = cs.callers;
         for (const x of cs.callers) {
           x.callSiteUpdates = classifyCallSiteUpdates({
@@ -631,6 +654,22 @@ async function analyze(repo, opts = {}) {
       else if (!keep && resolver.dispose) resolver.dispose();
     }
 
+    // Review S6: an answer that put its language's other answers in doubt (C#: the server
+    // missed callers, or failed its load check) makes every change of that language
+    // incomplete with its reason, those answered before it included, and counts it.
+    if (languageWide.size) {
+      for (const { changed } of plans) {
+        for (const c of changed) {
+          const lang = languageFor(c.relPath || relOf(c.file));
+          const wide = lang && languageWide.get(lang.id);
+          if (!wide || (typeof c.callersIncompleteReason === 'string' && c.callersIncompleteReason.includes(wide.reason))) continue;
+          c.callersComplete = false;
+          c.callersIncompleteReason = [wide.reason, c.callersIncompleteReason].filter(Boolean).join('; ');
+          answerNotices.set(wide.notice, (answerNotices.get(wide.notice) || 0) + 1);
+        }
+      }
+    }
+
     if (impactWalker) {
       try {
         // The callers are final here; only the entry points are still to come. A caller
@@ -665,6 +704,7 @@ async function analyze(repo, opts = {}) {
   throwIfCancelled(signal);
 
   for (const { extras } of prepared) if (extras && extras.notes) warnings.push(...extras.notes());
+  for (const [notice, count] of answerNotices) warnings.push(`${notice} (${count} change(s))`);
   if (droppedUntracked) warnings.push(`${droppedUntracked} caller(s) in untracked files ignored — they are not part of the committed change`);
   const finalResult = makeResult(components, false);
   if (impactWalker) {
@@ -733,6 +773,9 @@ async function analyze(repo, opts = {}) {
       testUnknown: all.filter((c) => c.testState === 'unknown'),
       testReachComputed: all.length === 0 || all.some((c) => c.testState !== 'not-computed'),
       unknownCallers: all.filter((c) => c.callerState === 'unknown'),
+      // Review S7: languages whose every answer is in doubt (`languageWide`), for a visible
+      // marker; present only when there is one, so other results keep their shape.
+      ...(languageWide.size ? { incompleteLanguages: [...languageWide.values()].map((w) => ({ name: w.name, reason: w.reason })) } : {}),
     };
     // Live objects a language hands the environment (TypeScript's `moduleCallers`, which
     // the editor's lazy expansions add). Not enumerable: not part of the JSON result.

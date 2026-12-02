@@ -111,7 +111,13 @@
  *   server is up and has no item at `pos`. Items listed must be followed by the
  *   `incomingCalls` of one of them: the editor holds a slot of its prepared-hierarchy
  *   budget until then (MAX_PREPARED_HIERARCHIES, src/session/services-vscode.js).
- * @property {(item: unknown) => Promise<import('../engine/caller-contract').CallerRow[]|null>} incomingCalls
+ * @property {(item: unknown) => Promise<import('../engine/caller-contract').CallerRow[]|{ rows: import('../engine/caller-contract').CallerRow[], unreadable: string[] }|null>} incomingCalls
+ *   The callers of a prepared item: a list, or `{ rows, unreadable }` when some callers are
+ *   in documents that cannot be read (not on disk, or not a file: generated code), left out
+ *   of `rows`; `unreadable` holds their locations (an absolute path, or the URI of a
+ *   document that is not a file), which `applyCallerExtras` counts into the answer's reason
+ *   (S7b). A caller in Impact Tree's own base-side copy (under the services' scratch
+ *   folder) is left out without being listed there.
  * @property {(doc: DocRef, pos: number) => Promise<ServerLocation[]|null>} references
  * @property {(doc: DocRef, pos: number) => Promise<ServerLocation[]|null>} implementations
  * @property {(doc: DocRef, pos: number) => Promise<ServerLocation[]|null>} definitions
@@ -155,7 +161,10 @@
  *   file this language could not analyse. The result carries it on the file's `otherFiles`
  *   entry (`notAnalysed`), so a file that was not analysed never reads as one with no impact.
  *   A file listed here is also counted in `unanalysable`.
- * @property {(event: { phase: string, component?: string, done?: number, total?: number }) => void} report Progress.
+ * @property {(event: { phase: string, component?: string, done?: number|boolean, total?: number, label?: string, note?: string }) => void} report Progress.
+ *   `phase: 'server-wait'` (a provider whose `prepare` waits on its language server): `label`
+ *   names the server (as `serverLabel`) and the optional `note` is appended to the shown text;
+ *   a later event with `done: true` ends the wait (sent whatever way it ended).
  * @property {AbortSignal|undefined} signal Checked between steps; an aborted run rejects
  *   with `AnalysisCancelledError`, which the pipeline never reads as a provider failure.
  * @property {Map<string, string|null>} [headTexts] Head-side text by path, where the head is
@@ -287,6 +296,8 @@
  * @property {(file: string, pos: number) => Promise<string|null>} unseenUsers Asked before
  *   "none": the reason the answer is unknown after all, or null. Never rejects.
  * @property {() => void} clear A new analysis starts: drop what was learnt.
+ * @property {() => void} [beginRetry] A caller retry run starts (no `clear()`): drop what holds
+ *   for one run only (C#: a recorded miss).
  * @property {(file: string, pos: number) => Promise<import('../engine/caller-contract').PathEdgesAnswer>} [pathEdges]
  *   Walk-only edges of the function whose name is at `pos` (TypeScript: the functions that
  *   pass it in a JSX attribute, src/engine/edges-jsx.js). Asked by the impact walk alone,
@@ -299,6 +310,12 @@
  *   of this language runs through it (`queryHierarchy`'s `gate`), retries included, so the
  *   language can cap its own parallel caller queries below the analysis' concurrency (Java:
  *   JAVA_CALLER_QUERY_LIMIT). Absent: only the analysis' concurrency applies.
+ * @property {(location: string) => boolean} [ownCopy] For a caller in a document that cannot
+ *   be read (`HierarchyQuery.unreadable`): true when it is the server's own copy of Impact
+ *   Tree's base-side copy (Java: jdtls' default project), which is left out without making
+ *   the answer incomplete. Absent: every such caller counts.
+ * @property {boolean} [unreadableLasting] True: an answer made incomplete only by callers in
+ *   unreadable documents is lasting (kept for the analysis; C#). Absent: not lasting.
  * @property {(reason: string, file: string, pos: number) => string|null} [explainIncomplete]
  *   For a query the server did not answer (a rejection, no item, no incoming-call result)
  *   at `pos` in `file`: the reason to show instead of the server's, when the language knows
@@ -306,15 +323,23 @@
  *   or a decorator-registered function, whose callers no answer could list), or null to
  *   keep the server's reason. Synchronous. An explained failure is a lasting condition of the
  *   workspace, so the answer is incomplete and not retryable. Absent: never explained.
- * @property {(file: string, pos: number) => Array<{ file: string, pos: number }>} [callerTargets]
+ * @property {(file: string, pos: number) => CallerTarget[]|Promise<CallerTarget[]>} [callerTargets]
  *   Other positions whose incoming calls are also the callers of the target at `pos` in
  *   `file` (Python: a class's name for its `__init__`, whose constructions Pyright lists
- *   only at the class). Synchronous; empty or absent: none. The shared step
- *   (`applyCallerExtras`) asks the call hierarchy at each, up to MAX_CALLER_TARGETS (past
+ *   only at the class; C#: the interface members a method implements, C-D5, whose rows are
+ *   labelled "through IFoo"). Synchronous or a promise; empty or absent: none. A throw or
+ *   a rejection makes the answer incomplete ("caller targets lookup failed: …"). A
+ *   target's `via`/`text` label its rows (a caller also listed unlabelled loses the label,
+ *   `mergeCallerRows`). The shared step (`applyCallerExtras`) asks the call hierarchy at each, up to MAX_CALLER_TARGETS (past
  *   it the answer is incomplete), merges their callers with the target's own (each caller
  *   once, call sites merged) and keeps the answer incomplete when any of them was not
  *   answered. With targets, the target's own `null` incoming-call result means no calls at
  *   that position, not "no answer". `filter` and `moreCallers` see the merged callers.
+ */
+
+/**
+ * Another position whose incoming calls are callers of a target (`callerTargets`).
+ * @typedef {{ file: string, pos: number, via?: 'interface'|'override', text?: string }} CallerTarget
  */
 
 /**
@@ -325,9 +350,23 @@
  *   Removes callers the server reports wrongly. `kept` replaces the callers, so a kept
  *   caller may be a copy with fewer `callSites` (Go keeps only a caller's calls);
  *   `dropped` counts the callers removed.
- * @property {(() => Promise<{ callers: import('../engine/caller-contract').CallerRow[], incompleteReason: string|null }>)|null} moreCallers
- *   Callers the server cannot see; `incompleteReason` when that search failed. Never rejects.
- *   Null when there is nothing to search, so the answer needs no wait.
+ * @property {((options?: { withTests?: boolean }) => Promise<{ callers: import('../engine/caller-contract').CallerRow[], incompleteReason: string|null, lasting?: boolean, emptyMayHideFailure?: boolean, notice?: string, languageWide?: string }>)|null} moreCallers
+ *   Callers the server cannot see; `incompleteReason` when that search failed or the answer
+ *   cannot be complete. Never rejects. Null when there is nothing to search, so the answer
+ *   needs no wait. `lasting: true`: the reason holds for the whole analysis (C#: calls
+ *   through an interface, a property), so the editor's resolver may keep the incomplete
+ *   answer until `clear()`; absent or false (a failed or cut-short search), it is asked
+ *   again, in a caller retry run too. `emptyMayHideFailure: true` (with `incompleteReason`):
+ *   an empty answer here may hide a failed query (C#'s empty-answer guard, set only when
+ *   another source sees a call); the answer carries it (CallerAnswer), and with no caller
+ *   the engine counts the search as failed.
+ *   `notice` (with `incompleteReason`): a review-level notice this answer asks for (C#: the
+ *   server missed callers its syntax index found, C7 F3); the answer carries it and the
+ *   engine adds each distinct one to the review's warnings once, with the count.
+ *   `languageWide` (with `notice`): a reason that holds for every answer of this language in
+ *   the analysis (C#: its server missed callers, review S6); the engine makes the language's
+ *   other answers incomplete with it, those already given included. Told
+ *   `withTests` (default true): test callers are left out of the answer when false.
  */
 
 /**
@@ -368,13 +407,16 @@
  *   `ctx.unit` when given, and no `ctx.hooks`.
  * - `serverLabel` (optional): the language server as named while the first run waits for
  *   it ("Waiting for the Go language server (gopls)…"). Absent: TypeScript's wording.
+ * - `dispose` (optional): ends what the provider keeps for the editor session (C#: its
+ *   syntax-index workers); called when the session ends (the extension deactivates).
  * @typedef {LanguageFileRules & {
  *   needsServer: boolean,
  *   prepare: (ctx: PrepareContext) => Promise<PreparedLanguage>,
  *   prepareSyntactic?: (ctx: PrepareContext) => Promise<PreparedLanguage>,
- *   editorCallers?: (options: { ts: any, services: any, repoRoot: string|null, trace: (message: string) => void, filterInherited: boolean, onWarmupRetry: () => void, clock?: import('../engine/clock').Clock, javaServerStatus?: import('./java/server-status').JavaServerStatus|null }) => EditorCallerExtras,
+ *   editorCallers?: (options: { ts: any, services: any, repoRoot: string|null, trace: (message: string) => void, filterInherited: boolean, onWarmupRetry: () => void, clock?: import('../engine/clock').Clock, javaServerStatus?: import('./java/server-status').JavaServerStatus|null, csharpIndex?: any }) => EditorCallerExtras,
  *   warmUpTarget?: (ctx: WarmUpContext) => Promise<{ file: string, pos: number }|null>,
  *   serverLabel?: string,
+ *   dispose?: () => void,
  * }} LanguageProvider
  */
 

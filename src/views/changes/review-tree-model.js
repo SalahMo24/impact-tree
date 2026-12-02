@@ -663,7 +663,27 @@ function findRowAtLine(files, relPath, line) {
 /** @param {TreeRow} row A change row. @returns {number} Its length in lines, less one. */
 const span = (row) => row.finding.endLine - row.finding.startLine;
 
+/**
+ * Review S7: a short, visible marker per language whose every caller answer in the review is
+ * in doubt, for the review host row's description (its notices are only in the hover):
+ * - a language an answer put in doubt (`result.incompleteLanguages`, C#: its server missed
+ *   callers or failed the load check): "C# callers incomplete";
+ * - C# with no call hierarchy (NO_HIERARCHY_NOTE, the probe said no): "C# from syntax only".
+ * @param {any} result
+ * @returns {string[]}
+ */
+function incompleteLanguageMarkers(result) {
+  if (!result) return [];
+  /** @type {string[]} */
+  const out = [];
+  for (const l of result.incompleteLanguages || []) out.push(`${l.name} callers incomplete`);
+  const { NO_HIERARCHY_NOTE } = require('../../languages/csharp/provider');
+  if ((result.warnings || []).some((/** @type {unknown} */ w) => typeof w === 'string' && w.startsWith(NO_HIERARCHY_NOTE)) && !out.some((m) => m.startsWith('C# '))) out.push('C# from syntax only');
+  return out;
+}
+
 module.exports = {
+  incompleteLanguageMarkers,
   buildFileRows, buildImpactRows, collectCountingRows, collectTickTargets, needsAttention, changeIdOf, NO_AGENT_ATTENTION, GROUP_CARD, GROUP_OTHERS, countReview, describeProgress, isAnalysisIncomplete, buildCalmRows, listAttentionLeft, describeReviewSource, buildReviewSummary,
   findRowAtLine, filterFileRows, toggleFilter, findNextUnreviewed, findPreviousUnreviewed, treeItemId, buildEmptyFilterRow, buildSpacerRow,
 };

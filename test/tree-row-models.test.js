@@ -59,7 +59,7 @@ test('every risky kind and every caller outcome gets the level the review rules 
   }
 });
 
-test('a body-only change is never needs-attention, however many callers were left alone', () => {
+test('a body-only change is not needs-attention, however many callers were left alone, unless its search failed', () => {
   const table = [
     ['callers, none touched', { staleCallers: 2, callers: callersOf(2) }, 3, 'called from 2 places'],
     ['one caller', { staleCallers: 1, callers: callersOf(1) }, 3, 'called from 1 place'],
@@ -74,6 +74,58 @@ test('a body-only change is never needs-attention, however many callers were lef
     const v = verdictOf(extra);
     assert.deepEqual([v.level, v.text], [level, text], name);
   }
+});
+
+// C7 F1: a caller search that failed and found nothing is level 1 and counts as needs
+// attention. The flag is set as the engine sets it (`searchFailedWithoutCallers`).
+test('F1: a failed caller search with no caller needs attention, for each of the three triggers', () => {
+  const { searchFailedWithoutCallers } = require('../src/engine/caller-contract');
+  const { needsAttention } = require('../src/views/changes/review-tree-model');
+  const unknown = { state: 'unknown', callers: [], complete: false };
+  const triggers = [
+    ['the resolver threw', { ...unknown, reason: 'boom' }, { threw: true }, /the search reported "boom"/],
+    ['timed out, the retry gave up or was skipped', { ...unknown, reason: 'vscode.provideIncomingCalls timed out after 5000 ms', retryable: true }, {}, /did not answer in time/],
+    ['an empty answer that may hide a failed query (C#)', { ...unknown, reason: 'an empty answer can hide a failed query', emptyMayHideFailure: true }, {}, /can hide a failed query/],
+  ];
+  for (const [name, cs, options, why] of triggers) {
+    const failed = searchFailedWithoutCallers(cs, options);
+    assert.equal(failed, true, name);
+    const change = { staleCallers: 0, kinds: [BODY], callerState: cs.state, callers: [], callersComplete: false,
+      callersIncompleteReason: cs.reason, callersRetryable: cs.retryable === true, callersSearchFailed: failed };
+    const v = models.classifyChangeVerdict(change);
+    assert.deepEqual([v.level, v.text], [1, 'caller search failed'], name);
+    assert.match(v.sentence, why, name);
+    assert.match(v.sentence, /Refresh to search again, or check its callers by hand\.$/, name);
+    assert.equal(needsAttention({ type: 'change', finding: change }), true, name);
+  }
+});
+
+test('F1: unknown answers for other reasons, and incomplete answers with callers, stay quiet', () => {
+  const { searchFailedWithoutCallers } = require('../src/engine/caller-contract');
+  const { needsAttention } = require('../src/views/changes/review-tree-model');
+  const unknown = { state: 'unknown', callers: [], complete: false };
+  const quiet = [
+    ['a value reference', { ...unknown, reason: 'referenced-as-value' }],
+    ['a DI construction', { state: 'di', callers: [], complete: false, reason: 'pr files only' }],
+    ['a property (C#, lasting)', { ...unknown, reason: 'a property: its uses are not calls' }],
+    ['a syntax-only scope', { ...unknown, reason: 'python callers from syntax only: PR files' }],
+    ['not computed', { ...unknown, reason: 'not computed: a language read from its text' }],
+    ['an unanswered query that is not retryable', { ...unknown, reason: 'no call hierarchy item' }],
+    ['callers found, then timed out', { state: 'resolved', callers: callersOf(1), complete: false, reason: 'timed out', retryable: true }],
+    ['callers found, empty-answer guard', { state: 'resolved', callers: callersOf(1), complete: false, reason: 'x', emptyMayHideFailure: true }],
+    ['callers found, the resolver threw', { state: 'resolved', callers: callersOf(1), complete: false, reason: 'x' }, { threw: true }],
+    ['a finished search with no caller', { state: 'none', callers: [], complete: true }],
+  ];
+  for (const [name, cs, options] of quiet) {
+    const failed = searchFailedWithoutCallers(/** @type {any} */ (cs), options);
+    assert.equal(failed, false, name);
+    const change = { staleCallers: 0, kinds: [BODY], callerState: cs.state, callers: cs.callers, callersComplete: cs.complete,
+      callersIncompleteReason: cs.reason ?? null, callersSearchFailed: failed };
+    assert.ok(models.classifyChangeVerdict(change).level >= 3, name);
+    assert.equal(needsAttention({ type: 'change', finding: change }), false, name);
+  }
+  // A flag with callers (never set by the engine) does not override the callers.
+  assert.equal(verdictOf({ callersSearchFailed: true, callersComplete: false, callers: callersOf(1) }).text, 'called from 1 place');
 });
 
 test('the sentence keeps the facts the row cannot: stale count, missing callers, why unknown', () => {

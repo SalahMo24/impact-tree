@@ -3,8 +3,8 @@
   "publisher": "SalahMo24",
   "displayName": "Impact Tree",
   "icon": "images/icon.png",
-  "description": "Review a diff as an inverted call graph — see what each change affects and which callers weren't updated. TypeScript, JavaScript, Go and Python.",
-  "version": "1.0.6",
+  "description": "Review a diff as an inverted call graph — see what each change affects and which callers weren't updated. TypeScript, JavaScript, Go, Python, Java and C#.",
+  "version": "1.1.0",
   "private": true,
   "engines": {
     "vscode": "^1.84.0"
@@ -1444,6 +1444,8 @@
     "golang",
     "java",
     "python",
+    "csharp",
+    "dotnet",
     "github"
   ],
   "dependencies": {

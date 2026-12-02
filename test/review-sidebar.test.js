@@ -222,3 +222,22 @@ test('a host row read before a refresh is still drawn as a sources row (the reve
   assert.equal(sidebar.getTreeItem(host).label, '#2  two');
   assert.deepEqual(asked, [], 'the review tree is not asked about a sources row');
 });
+
+test('review S7: a notice that puts a language\'s every answer in doubt is named on the reviewed row, not only in its hover', async () => {
+  const { SERVER_MISSED_NOTICE } = require('../src/languages/csharp/editor-extras');
+  const { NO_HIERARCHY_NOTE } = require('../src/languages/csharp/provider');
+  const { incompleteLanguageMarkers } = require('../src/views/changes/review-tree-model');
+  const warning = { type: 'message', icon: 'warning', notice: 'warning', label: `${SERVER_MISSED_NOTICE} (3 change(s))` };
+  const tree = fakeTree([warning, FILE]);
+  tree.languageMarkers = () => incompleteLanguageMarkers({ warnings: [warning.label], incompleteLanguages: [{ name: 'C#', reason: 'x' }] });
+  const { sidebar, groups } = await sidebarWith({ kind: 'pr', number: 2 }, { tree });
+  const [, two] = await sidebar.getChildren(groups[1]);
+  assert.deepEqual((await sidebar.getChildren(two)).map((r) => r.label), ['a.ts'], 'the notice left the tree for the hover');
+  const item = sidebar.getTreeItem(two);
+  assert.equal(item.description, 'C# callers incomplete  ·  someone', 'first, so a narrow sidebar does not cut it off');
+  assert.match(item.tooltip, /^C#: the language server misses code/);
+  // No C# call hierarchy at all (the probe said no): named too; nothing else: no marker.
+  assert.deepEqual(incompleteLanguageMarkers({ warnings: [`${NO_HIERARCHY_NOTE} (the C# extension is not installed)`] }), ['C# from syntax only']);
+  assert.deepEqual(incompleteLanguageMarkers({ warnings: ['other'] }), []);
+  assert.deepEqual(incompleteLanguageMarkers(null), []);
+});

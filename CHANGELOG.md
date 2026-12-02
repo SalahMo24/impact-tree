@@ -1,5 +1,51 @@
 # Changelog
 
+## 1.1.0 — 2026-12-02
+
+- **C# is analysed.** In VS Code with Microsoft's C# extension, a C# change lists its callers
+  from the Roslyn language server; in the no-checkout preview, the CLI and editors without
+  that extension, from a syntax index. Changed methods, constructors, properties, indexers,
+  operators and interface members are keyed by their parameter types; signature changes
+  include a new **default changed** kind (C# compiles default values into the caller).
+  Calls through an interface or an override are listed on the implementing method, labelled
+  "through `IFoo`". Impact paths end at controller actions (with their routes), minimal-API
+  handlers, gRPC services, hosted services and `Main`. Measured in the editor on 10 merged
+  pull requests of an open-source .NET code base: every changed member found, no wrong
+  direct caller, and every missed caller on an answer marked incomplete. The README's C#
+  section lists what is and is not followed.
+- **Next.js and React are followed further.** Layouts, `generate*` functions, middleware and
+  server actions are entry points, and an impact path follows a React handler passed as a JSX
+  prop, and a function a hook returns, to where its callers use it.
+- **A failed caller search needs attention**, in every language. When the search for a
+  changed function's callers failed and found none (the language server errored, did not
+  answer in time and the editor's one retry gave up or was skipped, or, for C#, gave an empty
+  answer while the syntax index sees a call), the row now reads "caller search failed", is
+  drawn amber and counts toward "needs attention", so the summary no longer says "nothing
+  needs attention" over it. While the retry is still waiting the row stays "callers unknown";
+  a retry that answers clears it. Other unknown answers (a function passed as a value, a
+  DI-built class, a property, a syntax-only search, a C# override or controller action with
+  no call in the repository) stay as they were.
+- **C# caller searches no longer time out right after the projects load.** The warm-up could
+  be answered while the C# server was still loading its projects, which skipped the patient
+  first queries; the first real queries then ran with the short deadline and failed. Now,
+  when the C# project load ends (the first load, or a reload after a checkout or a project
+  file change), the first caller queries run one at a time with the long deadline again.
+- **C# callers are cross-checked with the syntax index.** When the C# projects fail to load
+  (for example, `dotnet` is not on PATH or the packages are not restored), the C# server
+  still answers from the open file alone, so a method with dozens of callers could read
+  "called from 1 place" as a complete answer. Now the direct callers the syntax index finds
+  in files the server's answer lacks are added, the answer is marked incomplete with the
+  reason, and the review row reads **C# callers incomplete**, with the likely cause in its
+  tooltip; every other C# answer of that review is marked incomplete too. Once per
+  load, Impact Tree also asks the server for one type of another project, and treats a server
+  that does not see it the same way. Calls under `#if`/`#else` and callers in projects outside
+  the loaded solution are not counted as missed. A later search asks the server again.
+- **Faster on large reviews.** The TypeScript service checks file versions once per turn
+  instead of once per query (about 4 s of a 15 s analysis), the review tab renders once per
+  update and only while it is visible, and impact paths detect each declaration's entry once.
+- **Fixed:** a TypeScript function used as a value read as a top of the call graph in the
+  editor instead of unknown; revealing a new review could fail on a refreshed review row.
+
 ## 1.0.6 — 2026-11-17
 
 - **Details shows what you can review** while nothing is reviewed: this branch, a pull

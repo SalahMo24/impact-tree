@@ -123,7 +123,7 @@ const STATEMENT_START = new Set(['{', ';', '}', '(', ',', ']']);
  *   usings: Array<{ name: string, scope: Space|null }>, aliases: Map<string, Array<{ target: string, scope: Space|null }>>, statics: string[],
  *   fileTypes: Map<string, TypeRec>,
  *   parts: Array<{ start: number, end: number, type: TypeRec }>, defs: DefRec[], byPos: Map<number, DefRec>,
- *   baseCalls: Map<number, { type: TypeRec, open: number }>, ui: boolean, uses: Use[]|null }} FileRec
+ *   baseCalls: Map<number, { type: TypeRec, open: number }>, ui: boolean, uses: Use[]|null, conditional: Array<[number, number]> }} FileRec
  * @typedef {{ key: string, simple: string, arity: number, ns: string, path: string[], kind: string, parts: FileRec[], namePos: number,
  *   project: string, partial: boolean, members: Set<string>,
  *   bases: Array<{ text: string, file: FileRec, at: number, written: string }>, typeParams: Set<string>, methods: Map<string, DefRec[]>, ctors: DefRec[],
@@ -332,17 +332,22 @@ const segOf = (name) => name.replace(/<(\d+)>$/, '`$1');
  * The index of a set of C# files.
  * @param {Array<{ path: string, text: string }>} sources Repository-relative paths.
  * @param {{ root?: string, scope?: string, notIndexed?: number, partial?: boolean, implicitUsings?: string[],
- *   projects?: string[], projectUsings?: Record<string, string[]>, uiDirs?: string[] }} [options]
+ *   projects?: string[], projectUsings?: Record<string, string[]>, uiDirs?: string[],
+ *   solutions?: string[][], projectRefs?: Record<string, string[]> }} [options]
  *   `root`: the repository's directory (answers name absolute files); `scope`: what was indexed,
  *   for the scope note; `notIndexed`: files left out by the caller's bound; `partial`: the
  *   preview (the files outside the pull request are not read, so no answer is complete);
  *   `implicitUsings`: namespaces every file imports; `projects`: the repository's `.csproj`
  *   paths (a file belongs to the nearest above it, `csharpProjectDir`; none given: every file
  *   is of one project); `projectUsings`: the SDK's implicit usings by project directory;
- *   `uiDirs`: project directories with `.razor`/`.cshtml`/`.xaml` files.
+ *   `uiDirs`: project directories with `.razor`/`.cshtml`/`.xaml` files; `solutions`: per
+ *   solution file (`.sln`, `.slnx`, `.slnf`), the project directories it lists; `projectRefs`:
+ *   per project directory, the project directories its `ProjectReference`s name (both for the
+ *   editor's cross-check and load check, `loadedWith`).
  */
 function createCsharpSyntacticIndex(sources, {
   root = '', scope = 'the indexed files', notIndexed = 0, partial = false, implicitUsings = [], projects = [], projectUsings = {}, uiDirs = [],
+  solutions = [], projectRefs = {},
 } = {}) {
   const { collectCsharpSymbols, csharpProjectDir } = require('./provider');
   /** @type {Map<string, FileRec>} */
@@ -425,6 +430,7 @@ function createCsharpSyntacticIndex(sources, {
     return out;
   }
 
+
   /** @param {string} rel @param {string} text @returns {FileRec|null} */
   function parseFile(rel, text) {
     const base = path.posix.basename(rel);
@@ -453,7 +459,7 @@ function createCsharpSyntacticIndex(sources, {
     const rec = {
       rel, file: root ? path.join(root, rel) : rel, project: projectOf(rel), text: active, toks, match: matchBrackets(toks), spaces: [], usings: [], aliases: new Map(),
       statics: [], fileTypes: new Map(), parts: [], defs: [], byPos: new Map(), baseCalls: new Map(),
-      ui: uiDirs.some((d) => d === '' || rel.startsWith(`${d}/`)), uses: null,
+      ui: uiDirs.some((d) => d === '' || rel.startsWith(`${d}/`)), uses: null, conditional: conditionalSpans(active),
     };
     readNamespacesAndUsings(rec, outline);
     /** @type {(syms: any[], outer: TypeRec|null, pathSoFar: string[]) => void} */
@@ -1952,17 +1958,34 @@ function createCsharpSyntacticIndex(sources, {
   function dispatchReasons(def, through) {
     /** @type {string[]} */
     const out = [];
+    // Who else a listed call may run: implementations at instantiations that may be this one's;
+    // those at other type arguments (S2) only through a call whose type arguments are not written.
+    const alsoReach = (/** @type {number} */ impls, /** @type {number|undefined} */ otherArgs) => {
+      const others = impls - 1;
+      const at = otherArgs ? ` (and ${otherArgs} implementation(s) at other type arguments, when a call's type arguments are not written)` : '';
+      return `may also reach ${others > 0 ? `${others} other implementation(s) in the indexed files` : 'implementations outside the indexed files'}${at}`;
+    };
     const t = def.type;
     if (!t) return out;
     if (def.inInterface) { out.push(`a member of the interface \`${t.simple}\`: calls through it reach its implementations, and calls written on an implementation are not listed here`); return out; }
-    if (def.explicit) { out.push(`an explicit implementation of \`${def.explicit.replace(/<\d+>/g, '')}\`: it is called through that interface, which is not followed yet`); return out; }
+    if (def.explicit && def.mods.has('static')) { out.push(`an explicit implementation of a static member of \`${def.explicit.replace(/<\d+>/g, '')}\`: it is called through a type parameter, which is not followed`); return out; }
     if (def.mods.has('static')) return out;
+    if (def.explicit) {
+      // S4: called only through its interface; those calls are `throughOf`'s.
+      const iface = def.explicit.replace(/<\d+>/g, '');
+      if (!through.ifaces.length) out.push(`an explicit implementation of \`${iface}\`: ${through.unmatched.length ? 'which member of it is not known' : 'the interface is not in the indexed files'}, so calls through it are not listed`);
+      for (const { member, impls, otherArgs } of through.ifaces) {
+        out.push(`an explicit implementation of \`${iface}.${member.name}\`: calls through it are listed as "through \`${iface}\`" and ${alsoReach(impls, otherArgs)}`);
+      }
+      if (through.genericSkipped) out.push(`${through.genericSkipped} call(s) through a generic interface whose type arguments are not known or differ are not listed`);
+      if (through.ambiguousSkipped) out.push(`${through.ambiguousSkipped} call(s) through an interface that match several overloads are not listed`);
+      return out;
+    }
     const h = hierarchy(t);
     // Interface members it implements: their calls are listed, labelled; other implementations
     // (or other assemblies, for a public interface) may be what those calls run.
-    for (const { member, impls } of through.ifaces) {
-      const others = impls - 1;
-      out.push(`implements \`${member.type ? member.type.simple : '?'}.${member.name}\`: calls through it are listed as "through \`${member.type ? member.type.simple : '?'}\`" and may also reach ${others > 0 ? `${others} other implementation(s) in the indexed files` : 'implementations outside the indexed files'}`);
+    for (const { member, impls, otherArgs } of through.ifaces) {
+      out.push(`implements \`${member.type ? member.type.simple : '?'}.${member.name}\`: calls through it are listed as "through \`${member.type ? member.type.simple : '?'}\`" and ${alsoReach(impls, otherArgs)}`);
     }
     if (through.ambiguousSkipped) out.push(`${through.ambiguousSkipped} call(s) through an interface or a base type that match several overloads are not listed`);
     if (through.genericSkipped) out.push(`${through.genericSkipped} call(s) through a generic interface whose type arguments are not known or differ are not listed`);
@@ -2024,15 +2047,83 @@ function createCsharpSyntacticIndex(sources, {
   /** @param {TypeRec} x */
   const viewsOf = (x) => x.views || (x.views = viewsFrom(x, new Map([...x.typeParams].map((tp) => [tp, '*']))));
 
+  // Cache: per type and interface, each instantiation of the interface in the type's hierarchy
+  // (owner, lifetime: the index's).
+  /** @type {Map<TypeRec, Map<TypeRec, Array<Map<string, string>>>>} */
+  const instances = new Map();
+  /**
+   * Each instantiation of interface `iface` in `x`'s hierarchy, as its view of the type
+   * parameters: `class M : IRepo<User>, IRepo<Order>` has two, where `viewsOf` keeps the
+   * first. Like `viewsFrom`, but a type is visited once per distinct argument list. Bound:
+   * `MAX_HIERARCHY` visits. @param {TypeRec} x @param {TypeRec} iface @returns {Array<Map<string, string>>}
+   */
+  function instancesOf(x, iface) {
+    let byIface = instances.get(x);
+    if (!byIface) { byIface = new Map(); instances.set(x, byIface); }
+    const had = byIface.get(iface);
+    if (had) return had;
+    /** @type {Array<Map<string, string>>} */
+    const out = [];
+    /** @type {Set<string>} */
+    const seen = new Set();
+    /** @type {Array<[TypeRec, Map<string, string>]>} */
+    const queue = [[x, new Map([...x.typeParams].map((tp) => [tp, '*']))]];
+    let visits = 0;
+    while (queue.length && visits < MAX_HIERARCHY) {
+      const [y, sub] = /** @type {[TypeRec, Map<string, string>]} */ (queue.shift());
+      const key = `${y.path.join('.')}<${[...sub.values()].join(',')}>@${y.namePos}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      visits++;
+      if (y === iface) { out.push(sub); continue; }
+      for (const b of y.bases) {
+        const r = resolveTypeName(b.text, b.file, b.at, y.outer, y.typeParams);
+        if (!r || typeof r === 'string') continue;
+        const args = writtenArgs(b.written || '').map((a) => substType(normType(a), sub));
+        queue.push([r, new Map([...r.typeParams].map((tp, n) => [tp, args[n] ?? '*']))]);
+      }
+    }
+    // Stopped at the bound (S3): some instantiations may be missing; `throughOf` says so.
+    if (queue.length) cutInstances.add(out);
+    // None found (past the bound): the one view `viewsOf` has, as before.
+    if (!out.length) { const v = viewsOf(x).get(iface); if (v) out.push(v); }
+    byIface.set(iface, out);
+    return out;
+  }
+  // `instancesOf` answers whose walk stopped at `MAX_HIERARCHY` (owner, lifetime: the index's).
+  /** @type {WeakSet<Array<Map<string, string>>>} */
+  const cutInstances = new WeakSet();
+
+  /**
+   * The type arguments written on an explicit implementation's interface (`IRepo<User>.Get`
+   * → `['User']`), read from the text before its name; none when not written.
+   * @param {DefRec} e @returns {string[]}
+   */
+  function explicitArgs(e) {
+    const s = e.file.text;
+    let i = e.namePos - 1;
+    while (i >= 0 && /\s/.test(s[i])) i--;
+    if (s[i] !== '.') return [];
+    i--;
+    while (i >= 0 && /\s/.test(s[i])) i--;
+    if (s[i] !== '>') return [];
+    const end = i + 1;
+    let depth = 0;
+    for (; i >= 0; i--) { if (s[i] === '>') depth++; else if (s[i] === '<' && --depth === 0) break; }
+    return i < 0 ? [] : writtenArgs(`I${s.slice(i, end)}`);
+  }
+
   /**
    * Whether `d`'s parameters are `m`'s as seen from type `x` (both in `x`'s hierarchy): the same
    * count of parameters and of method type parameters, each parameter's type the same after
-   * substitution (`sameType`). @param {DefRec} d @param {DefRec} m @param {TypeRec} x
+   * substitution (`sameType`). `mView`: the instantiation of `m`'s interface to compare with
+   * (`instancesOf`; default: `viewsOf`'s). @param {DefRec} d @param {DefRec} m @param {TypeRec} x
+   * @param {Map<string, string>} [mView]
    */
-  function sameParams(d, m, x) {
+  function sameParams(d, m, x, mView) {
     if (m.params.length !== d.params.length || m.typeParams.size !== d.typeParams.size || !m.type || !d.type) return false;
     const views = viewsOf(x);
-    const ms = views.get(m.type);
+    const ms = mView || views.get(m.type);
     const ds = views.get(d.type);
     if (!ms || !ds) return false;
     const mm = new Map(ms);
@@ -2042,35 +2133,57 @@ function createCsharpSyntacticIndex(sources, {
     return m.params.every((p, n) => sameType(substType(normType(p.type), mm), substType(normType(d.params[n].type), dm)));
   }
 
-  // Cache: the method implementing an interface member for a type (owner, lifetime: the index's).
-  /** @type {Map<DefRec, Map<TypeRec, DefRec|null>>} */
+  // Cache: the method implementing an interface member for a type, per instantiation of the
+  // interface (owner, lifetime: the index's).
+  /** @type {Map<DefRec, Map<TypeRec, Map<string, DefRec|null>>>} */
   const implementers = new Map();
   /**
-   * The method of `x`'s class chain that implements interface member `m` for `x`: the nearest
-   * class with an explicit implementation of it (then none listed: null) or one public instance
-   * method of its parameters. Null when not decided.
-   * @param {DefRec} m @param {TypeRec} x @returns {DefRec|null}
+   * The method of `x`'s class chain that implements interface member `m` for `x`, at the
+   * instantiation `view` of `m`'s interface (`instancesOf`; default: `viewsOf`'s): the nearest
+   * class with an explicit implementation of it (that implementation, when one of them has
+   * its parameters) or one public instance method of its parameters. Null when not decided.
+   * `class M : IRepo<User>, IRepo<Order>` implements `IRepo<T>.Save(T)` with `Save(User)` at
+   * one and `Save(Order)` at the other.
+   * @param {DefRec} m @param {TypeRec} x @param {Map<string, string>} [view] @returns {DefRec|null}
    */
-  function implementerFor(m, x) {
+  function implementerFor(m, x, view) {
     let byType = implementers.get(m);
     if (!byType) { byType = new Map(); implementers.set(m, byType); }
-    if (byType.has(x)) return /** @type {DefRec|null} */ (byType.get(x));
+    let byView = byType.get(x);
+    if (!byView) { byView = new Map(); byType.set(x, byView); }
+    const v = view || (m.type ? viewsOf(x).get(m.type) : undefined) || new Map();
+    const vk = [...v.values()].join(',');
+    if (byView.has(vk)) return /** @type {DefRec|null} */ (byView.get(vk));
     /** @type {DefRec|null} */
     let found = null;
-    for (const y of viewsOf(x).keys()) {
+    const views = viewsOf(x);
+    for (const y of views.keys()) {
       if (y.kind === 'interface') continue;
-      if (y.explicits.some((e) => e.name === m.name && e.params.length === m.params.length && String(e.explicit).replace(/<\d+>/g, '').replace(/^.*\./, '') === (m.type && m.type.simple))) break;
-      const hit = (y.methods.get(m.name) || []).filter((d) => !d.mods.has('static') && d.mods.has('public') && sameParams(d, m, x));
+      const ys = views.get(y) || new Map();
+      // An explicit implementation of the interface, at this instantiation where its type
+      // arguments are written (`void IRepo<User>.Save(User u)`).
+      const explicit = y.explicits.filter((e) => e.name === m.name && e.params.length === m.params.length
+        && String(e.explicit).replace(/<\d+>/g, '').replace(/^.*\./, '') === (m.type && m.type.simple)
+        && explicitArgs(e).every((a, n) => sameType(substType(normType(a), ys), v.get([...(/** @type {TypeRec} */ (m.type)).typeParams][n]) || '*')));
+      if (explicit.length) {
+        // Of its parameters: that one. Else (another overload's, or types spelled apart) not
+        // decided: null, as before S4, so no other method takes its calls.
+        const same = explicit.filter((e) => sameParams(e, m, x, v));
+        found = same.length === 1 ? same[0] : null;
+        break;
+      }
+      const hit = (y.methods.get(m.name) || []).filter((d) => !d.mods.has('static') && d.mods.has('public') && sameParams(d, m, x, v));
       if (hit.length === 1) found = hit[0];
       if (hit.length) break;
     }
-    byType.set(x, found);
+    byView.set(vk, found);
     return found;
   }
 
   /**
-   * @typedef {{ ifaces: Array<{ member: DefRec, impls: number }>, unmatched: Array<{ iface: TypeRec, member: DefRec, through: TypeRec }>,
-   *   bases: DefRec[], genericSkipped: number, ambiguousSkipped: number, sites: Array<{ rec: FileRec, use: Use, via: 'interface'|'override', name: string }> }} Through
+   * @typedef {{ ifaces: Array<{ member: DefRec, impls: number, otherArgs?: number }>, unmatched: Array<{ iface: TypeRec, member: DefRec, through: TypeRec }>,
+   *   bases: DefRec[], genericSkipped: number, ambiguousSkipped: number,
+   *   sites: Array<{ rec: FileRec, use: Use, via: 'interface'|'override', name: string, member: DefRec }> }} Through
    */
 
   /**
@@ -2078,30 +2191,52 @@ function createCsharpSyntacticIndex(sources, {
    * member it implements (transitively: derived interfaces, through a base class; a generic
    * interface's call only where the receiver's written type arguments may be the
    * implementation's), and calls resolved to a base method it overrides whose receiver's type
-   * may be `def`'s (not `base.M(…)`). Each is a may-call, labelled "through" the type.
+   * may be `def`'s (not `base.M(…)`). Each is a may-call, labelled "through" the type. An
+   * explicit implementation's interface member is the one its declaration names (S4). A
+   * generic interface implemented at several type arguments is matched per instantiation:
+   * each overload gets the calls whose receiver's arguments may be its own.
    * @param {DefRec} def @returns {Through}
    */
   function throughOf(def) {
     /** @type {Through} */
     const out = { ifaces: [], unmatched: [], bases: [], genericSkipped: 0, ambiguousSkipped: 0, sites: [] };
     const t = def.type;
-    if (!t || def.member !== 'method' || def.inInterface || def.explicit || def.mods.has('static')) return out;
+    if (!t || def.member !== 'method' || def.inInterface || def.mods.has('static')) return out;
     /** @type {Set<DefRec>} */
     const listed = new Set();
-    for (const m of interfaceMembersFor(def)) {
+    for (const m of def.explicit ? explicitMembersFor(def) : interfaceMembersFor(def)) {
       if (listed.has(m.member)) continue;
-      const impl = implementerFor(m.member, m.through);
-      // Implemented by another method (an overload of other parameter types): not this one's.
-      if (impl && impl !== def) continue;
-      if (!impl) { out.unmatched.push(m); continue; }
-      listed.add(m.member);
       const iface = /** @type {TypeRec} */ (m.member.type);
+      const views = instancesOf(m.through, iface);
+      // None found, or the walk stopped at its bound (S3 of the PR 2 review): not decided, a reason.
+      if (!views.length) { out.unmatched.push(m); continue; }
+      const impls0 = views.map((v) => implementerFor(m.member, m.through, v));
+      // The instantiations this method implements; at the others another method (an overload
+      // of other parameter types) or none found.
+      const mine = views.filter((v, n) => impls0[n] === def);
+      // Not decided where none was found: when this method implements none of them, or its
+      // parameters could be that instantiation's (an overload of other types is not, S2).
+      const undecided = views.some((v, n) => !impls0[n] && (!mine.length || sameParams(def, m.member, m.through, v)));
+      if (undecided || cutInstances.has(views)) out.unmatched.push(m);
+      if (!mine.length) continue;
+      listed.add(m.member);
+      // Other implementations a listed call may reach: those at an instantiation that may be
+      // this method's (S2: an overload at other type arguments is counted apart, `otherArgs`;
+      // only a call whose type arguments are not written reaches it).
+      const mayBeMine = (/** @type {Map<string, string>} */ v) => mine.some((w) => [...iface.typeParams].every((tp) => sameType(v.get(tp) || '*', w.get(tp) || '*')));
       /** @type {Set<DefRec>} */
-      const impls = new Set();
-      for (const x of derivedOf(iface)) if (x.kind !== 'interface') { const d = implementerFor(m.member, x); if (d) impls.add(d); }
-      out.ifaces.push({ member: m.member, impls: Math.max(1, impls.size) });
-      // The implementation's view of the interface's type parameters, for generic receivers.
-      const implView = viewsOf(m.through).get(iface) || new Map();
+      const impls = new Set([def]);
+      /** @type {Set<DefRec>} */
+      const atOthers = new Set();
+      for (const x of derivedOf(iface)) {
+        if (x.kind === 'interface') continue;
+        for (const v of instancesOf(x, iface)) {
+          const d = implementerFor(m.member, x, v);
+          if (d) (mayBeMine(v) ? impls : atOthers).add(d);
+        }
+      }
+      for (const d of impls) atOthers.delete(d);
+      out.ifaces.push({ member: m.member, impls: impls.size, otherArgs: atOthers.size });
       for (const { rec, use } of usesByName.get(m.member.name) || []) {
         if (use.kind !== 'call') continue;
         const hit = resolveUse(rec, use);
@@ -2113,10 +2248,10 @@ function createCsharpSyntacticIndex(sources, {
           const view = recv && recv.t === 'type' ? (recv.args ? viewsFrom(recv.type, new Map([...recv.type.typeParams].map((tp, n) => [tp, /** @type {string[]} */ (recv.args)[n]]))) : viewsOf(recv.type)).get(iface) : null;
           // A receiver without written arguments (`this`, a bare call inside the interface) keeps them open.
           const ok = view && recv && recv.t === 'type' && (recv.args || recv.type === iface || !recv.type.typeParams.size)
-            && [...iface.typeParams].every((tp) => sameType(view.get(tp) || '*', implView.get(tp) || '*'));
+            && mine.some((implView) => [...iface.typeParams].every((tp) => sameType(view.get(tp) || '*', implView.get(tp) || '*')));
           if (!ok) { out.genericSkipped++; continue; }
         }
-        out.sites.push({ rec, use, via: 'interface', name: iface.simple });
+        out.sites.push({ rec, use, via: 'interface', name: iface.simple, member: m.member });
       }
     }
     if (def.mods.has('override')) {
@@ -2138,7 +2273,7 @@ function createCsharpSyntacticIndex(sources, {
           if (r && r.text === 'base' && isP(rec.toks[use.at - 1], '.')) continue; // non-virtual
           const recv = receiverOf(rec, use);
           if (!recv || recv.t !== 'type' || recv.static || !chain.has(recv.type)) continue;
-          out.sites.push({ rec, use, via: 'override', name: /** @type {TypeRec} */ (b.type).simple });
+          out.sites.push({ rec, use, via: 'override', name: /** @type {TypeRec} */ (b.type).simple, member: b });
         }
       }
     }
@@ -2211,6 +2346,28 @@ function createCsharpSyntacticIndex(sources, {
   }
 
   /**
+   * The indexed interface members an explicit implementation (`void IFoo.M()`) may implement
+   * (S4): a member of its name and parameter count in the interface its declaration names
+   * (by simple name and arity), in its type's hierarchy. Which instantiation is the
+   * implementer's: `implementerFor`. @param {DefRec} def
+   * @returns {Array<{ iface: TypeRec, member: DefRec, through: TypeRec }>}
+   */
+  function explicitMembersFor(def) {
+    const t = def.type;
+    /** @type {Array<{ iface: TypeRec, member: DefRec, through: TypeRec }>} */
+    const out = [];
+    if (!t || !def.explicit || def.inInterface) return out;
+    const named = String(def.explicit).replace(/^.*\./, '');
+    const simple = named.replace(/<\d+>$/, '');
+    const arity = Number((/<(\d+)>$/.exec(named) || [])[1] || 0);
+    for (const i of hierarchy(t).types) {
+      if (i.kind !== 'interface' || i.simple !== simple || i.typeParams.size !== arity) continue;
+      for (const m of i.methods.get(def.name) || []) if (m.params.length === def.params.length) out.push({ iface: i, member: m, through: t });
+    }
+    return out;
+  }
+
+  /**
    * @param {{ file: string, className?: string|null, name: string, pos?: number }} target
    * @returns {{ callers: import('../types').SyntacticCaller[], incompleteReason: string|null }}
    */
@@ -2224,15 +2381,8 @@ function createCsharpSyntacticIndex(sources, {
       return { callers: [], incompleteReason: [...reasons, `not computed: callers of a C# ${def.member === 'top-level' ? 'file\'s top-level statements' : def.member} are not searched yet`].join('; ') };
     }
     if (def.member === 'property' || def.member === 'indexer') return propertyCallers(def, reasons);
-    /** @type {Map<string, import('../types').SyntacticCaller>} */
-    const out = new Map();
     let valueUses = 0;
     let ambiguous = 0;
-    // Each row's sites' labels (null: a direct call): a row is labelled only when all are (C-D5).
-    /** @type {Map<import('../types').SyntacticCaller, Array<{ via: 'interface'|'override', name: string }|null>>} */
-    const labels = new Map();
-    /** @type {Set<string>} */
-    const seenSites = new Set();
     const through = throughOf(def);
     /** @type {Array<{ rec: FileRec, use: Use, label: { via: 'interface'|'override', name: string }|null }>} */
     const sites = [];
@@ -2244,6 +2394,70 @@ function createCsharpSyntacticIndex(sources, {
       sites.push({ rec, use, label: null });
     }
     for (const x of through.sites) sites.push({ rec: x.rec, use: x.use, label: { via: x.via, name: x.name } });
+    const callers = rowsOf(sites);
+    reasons.push(...dispatchReasons(def, through));
+    if (def.extension && def.type && def.type.typeParams.size) reasons.push('an extension method of a generic type: calls written as `x.' + def.name + '(…)` are not resolved');
+    if (def.mods.has('partial') || (def.type && def.type.generated) || def.attributes.some((a) => GENERATED_ATTRIBUTES.has(a.replace(/Attribute$/, '')))) reasons.push('generated or partial members are not read');
+    const isCtor = def.member === 'constructor' || def.member === 'primary-constructor';
+    if (isCtor && def.type) {
+      if (def.min === 0 && !def.type.sealed && def.type.kind !== 'struct') reasons.push('a constructor without arguments: a derived constructor\'s implicit base call is not listed');
+      if (def.member === 'primary-constructor' && def.type.kind === 'record') reasons.push('a record\'s primary constructor: deconstruction, `with` and patterns are not followed');
+      if (/Attribute$/.test(def.type.simple)) reasons.push('attribute usages are not read');
+      const target = (usesByName.get('new <new()>') || []).filter(({ rec, use }) => arityMatches(def, use.argc) && resolveUse(rec, use) === 'unresolved').length;
+      if (target) reasons.push(`${target} target-typed \`new(…)\` call(s) whose type is not written`);
+    }
+    if (def.file.ui && !def.mods.has('private')) reasons.push('Razor/XAML calls are not read');
+    const inIf = hiddenInIf.get(def.name) || 0;
+    if (inIf) reasons.push(`${inIf} use(s) of the name \`${def.name}\` in code under an inactive \`#if\` branch (read with no symbols defined): calls there are not resolved`);
+    const inSkipped = hiddenInSkipped.get(def.name) || 0;
+    if (inSkipped) reasons.push(`${inSkipped} use(s) of the name \`${def.name}\` in C# file(s) that were not indexed (over ${MAX_FILE_BYTES / 1024 / 1024} MiB, or not readable as C#)`);
+    if (!partial && unreadSkipped + notIndexed) reasons.push(`${unreadSkipped + notIndexed} C# file(s) could not be read: calls there are not seen`);
+    if (valueUses) reasons.push(`used as a method group ${valueUses} time(s): calls through that delegate cannot be followed`);
+    if (ambiguous) reasons.push(`${ambiguous} call(s) match several overloads with the same number of arguments: each such call is listed for every one of them`);
+    return { callers, incompleteReason: reasons.length ? reasons.join('; ') : null };
+  }
+
+  /**
+   * The direct callers of the method declared at `pos` in `file` (C7 F3): its call sites the
+   * index resolves to it alone, as rows. Left out: calls through an interface or a base
+   * (labelled rows), calls that match several overloads of the same arity, method-group
+   * uses, calls inside an `#if`/`#elif`/`#else` region (review S4: the server's configuration
+   * may compile that branch out, so its omission is not a miss), and any member that is not
+   * a method. Empty when no method is declared exactly at
+   * `pos` (no fallback by name: a cross-check must not read another overload's calls).
+   * @param {{ file: string, pos: number }} target
+   * @returns {import('../types').SyntacticCaller[]}
+   */
+  function directCallersOf(target) {
+    const rec = byFile.get(target.file);
+    const def = rec ? rec.byPos.get(target.pos) : undefined;
+    if (!def || def.member !== 'method') return [];
+    /** @type {Array<{ rec: FileRec, use: Use, label: null }>} */
+    const sites = [];
+    for (const { rec: r, use } of usesOf(def)) {
+      if (use.kind === 'ref') continue;
+      if (r.conditional.some(([a, b]) => use.pos >= a && use.pos < b)) continue;
+      const hit = resolveUse(r, use);
+      if (!Array.isArray(hit) || hit.length !== 1 || hit[0] !== def) continue;
+      sites.push({ rec: r, use, label: null });
+    }
+    return rowsOf(sites);
+  }
+
+  /**
+   * Caller rows of call sites: one row per member (or type, or file) that holds a site, at its
+   * name, with the CLI's label; a site once. A row is labelled ("through IFoo") only when all
+   * its sites are (C-D5); a null label is a direct call.
+   * @param {Array<{ rec: FileRec, use: Use, label: { via: 'interface'|'override', name: string }|null }>} sites
+   * @returns {import('../types').SyntacticCaller[]}
+   */
+  function rowsOf(sites) {
+    /** @type {Map<string, import('../types').SyntacticCaller>} */
+    const out = new Map();
+    /** @type {Map<import('../types').SyntacticCaller, Array<{ via: 'interface'|'override', name: string }|null>>} */
+    const labels = new Map();
+    /** @type {Set<string>} */
+    const seenSites = new Set();
     for (const { rec, use, label } of sites) {
       const siteKey = `${rec.file}#${use.pos}`;
       if (seenSites.has(siteKey)) continue;
@@ -2267,26 +2481,7 @@ function createCsharpSyntacticIndex(sources, {
       row.via = all.every((l) => l.via === 'override') ? 'override' : 'interface';
       row.text = `through ${[...new Set(all.map((l) => l.name))].join(', ')}`;
     }
-    reasons.push(...dispatchReasons(def, through));
-    if (def.extension && def.type && def.type.typeParams.size) reasons.push('an extension method of a generic type: calls written as `x.' + def.name + '(…)` are not resolved');
-    if (def.mods.has('partial') || (def.type && def.type.generated) || def.attributes.some((a) => GENERATED_ATTRIBUTES.has(a.replace(/Attribute$/, '')))) reasons.push('generated or partial members are not read');
-    const isCtor = def.member === 'constructor' || def.member === 'primary-constructor';
-    if (isCtor && def.type) {
-      if (def.min === 0 && !def.type.sealed && def.type.kind !== 'struct') reasons.push('a constructor without arguments: a derived constructor\'s implicit base call is not listed');
-      if (def.member === 'primary-constructor' && def.type.kind === 'record') reasons.push('a record\'s primary constructor: deconstruction, `with` and patterns are not followed');
-      if (/Attribute$/.test(def.type.simple)) reasons.push('attribute usages are not read');
-      const target = (usesByName.get('new <new()>') || []).filter(({ rec, use }) => arityMatches(def, use.argc) && resolveUse(rec, use) === 'unresolved').length;
-      if (target) reasons.push(`${target} target-typed \`new(…)\` call(s) whose type is not written`);
-    }
-    if (def.file.ui && !def.mods.has('private')) reasons.push('Razor/XAML calls are not read');
-    const inIf = hiddenInIf.get(def.name) || 0;
-    if (inIf) reasons.push(`${inIf} use(s) of the name \`${def.name}\` in code under an inactive \`#if\` branch (read with no symbols defined): calls there are not resolved`);
-    const inSkipped = hiddenInSkipped.get(def.name) || 0;
-    if (inSkipped) reasons.push(`${inSkipped} use(s) of the name \`${def.name}\` in C# file(s) that were not indexed (over ${MAX_FILE_BYTES / 1024 / 1024} MiB, or not readable as C#)`);
-    if (!partial && unreadSkipped + notIndexed) reasons.push(`${unreadSkipped + notIndexed} C# file(s) could not be read: calls there are not seen`);
-    if (valueUses) reasons.push(`used as a method group ${valueUses} time(s): calls through that delegate cannot be followed`);
-    if (ambiguous) reasons.push(`${ambiguous} call(s) match several overloads with the same number of arguments: each such call is listed for every one of them`);
-    return { callers: [...out.values()], incompleteReason: reasons.length ? reasons.join('; ') : null };
+    return [...out.values()];
   }
 
   /**
@@ -2347,7 +2542,222 @@ function createCsharpSyntacticIndex(sources, {
     return rec && use ? resolveUse(rec, use) : undefined;
   }
 
-  return { symbolAt, callersOfWithStatus, unresolvedCallsTo, size: byFile.size, skipped, scopeNote, byFile, undeclaredBase, targetsAt };
+  /**
+   * The editor's view of a method's dispatch (C5, C-D5): the interface members it implements
+   * whose calls a language server lists apart (Roslyn: `Impl.M` and `IFoo.M` have disjoint
+   * incoming calls, C0b), as positions to ask with the label their rows carry, and why its
+   * callers may be more than the server and those positions list. A generic interface's member
+   * is not a position (its calls on other type arguments would be listed): the index's calls
+   * through it are `rows` (S3; the CLI's rows, labelled), with reasons. An explicit
+   * implementation's interface member is a position, or rows when generic (S4).
+   * Overrides are a reason only (the server's base-method callers are not asked). Null when
+   * the index has no such member.
+   * @param {{ file: string, className?: string|null, name: string, pos?: number }} target
+   * @returns {{ targets: Array<{ file: string, pos: number, via: 'interface', text: string }>, reasons: string[],
+   *   rows: import('../types').SyntacticCaller[] }|null}
+   */
+  function dispatchOf(target) {
+    const rec = byFile.get(target.file);
+    if (!rec) return null;
+    let def = target.pos != null ? rec.byPos.get(target.pos) : undefined;
+    if (!def) {
+      // Not at that position (the text moved since the index was built): by name only when
+      // one member has it; among overloads the index cannot tell which one is meant.
+      const named = rec.defs.filter((d) => d.name === target.name && (d.type ? d.type.simple : null) === (target.className || null));
+      if (named.length > 1) return { targets: [], reasons: [`${named.length} members named \`${target.name}\` and none where the C# syntax index has this one: the interface members it may implement are not known, and calls through them are not listed`], rows: [] };
+      def = named[0];
+    }
+    if (!def) return null;
+    const through = throughOf(def);
+    const listed = through.ifaces.filter((i) => !(i.member.type && i.member.type.typeParams.size));
+    const generic = through.ifaces.filter((i) => i.member.type && i.member.type.typeParams.size);
+    // An explicit implementation's reason names each member, generic or not (both are listed).
+    const reasons = dispatchReasons(def, { ...through, ifaces: def.explicit ? through.ifaces : listed, bases: [], genericSkipped: 0, ambiguousSkipped: 0 });
+    // S3 (owner, 2026-11-22): a generic interface's member is not asked; the index's calls
+    // through it whose receiver's type arguments may be this implementation's are the rows.
+    const genericMembers = new Set(generic.map((g) => g.member));
+    const rows = rowsOf(through.sites.filter((s) => s.via === 'interface' && genericMembers.has(s.member)).map((s) => ({ rec: s.rec, use: s.use, label: { via: s.via, name: s.name } })));
+    for (const { member } of generic) {
+      const name = member.type ? member.type.simple : '?';
+      reasons.push(def.explicit
+        ? `calls through the generic interface \`${name}\` are listed from the C# syntax index only where the receiver's type arguments may be this implementation's`
+        : `implements \`${name}.${member.name}\` of a generic interface: calls through it are listed as "through \`${name}\`" from the C# syntax index, only where the receiver's type arguments are written and may be this implementation's`);
+    }
+    if (generic.length) {
+      if (through.genericSkipped) reasons.push(`${through.genericSkipped} call(s) through a generic interface whose type arguments are not known or differ are not listed`);
+      const untyped = unresolvedCallsTo({ name: def.name });
+      if (untyped) reasons.push(`${untyped} call(s) of the name \`${def.name}\` on a receiver whose type the C# syntax index could not tell are not listed`);
+    }
+    const targets = listed.map(({ member }) => ({
+      file: member.file.file, pos: member.namePos, via: /** @type {'interface'} */ ('interface'), text: `through ${member.type ? member.type.simple : '?'}`,
+    }));
+    return { targets, reasons, rows };
+  }
+
+  /**
+   * The cross-check's query (C7 F3, review S5/S8/FP3/FP4): `directCallersOf`'s rows in files
+   * not in `seen` (the files the server's answer has a caller in; compared by `keyOf`), in a
+   * project loaded with `file`'s (`loadedWith`: decided from the solution files, not from
+   * which answers came first), test files left out unless `withTests`; at most `cap` rows (by
+   * file, then position; `more`: how many past it, after those filters). `unloaded`: rows left
+   * out as in a project not loaded with `file`'s. So the editor sends the worker a file list
+   * and gets back a bounded list, not every direct caller.
+   * @param {{ file: string, pos: number, seen?: string[], withTests?: boolean, cap?: number }} target
+   * @returns {{ rows: Array<import('../types').SyntacticCaller & { project: string }>, more: number, unloaded: number }}
+   */
+  function missedCallersOf({ file, pos, seen = [], withTests = true, cap = 200 }) {
+    const { isTestPath } = require('../../engine/diff');
+    const seenKeys = new Set(seen.map(keyOf));
+    const target = recOf(file);
+    const loaded = loadedWith(projectOfFile(file));
+    let unloaded = 0;
+    const all = directCallersOf({ file: target ? target.file : file, pos })
+      .filter((c) => !seenKeys.has(keyOf(c.file)))
+      .map((c) => ({ c, rec: /** @type {FileRec} */ (byFile.get(c.file)) }))
+      .filter(({ rec }) => rec && (withTests || !isTestPath(rec.rel)))
+      .filter(({ rec }) => loaded(rec.project) || (unloaded++, false))
+      .sort((x, y) => (x.c.file < y.c.file ? -1 : x.c.file > y.c.file ? 1 : x.c.pos - y.c.pos));
+    return { rows: all.slice(0, cap).map(({ c, rec }) => ({ ...c, project: rec.project })), more: Math.max(0, all.length - cap), unloaded };
+  }
+
+  // Paths as the editor's answers write them may differ from the index's in case and
+  // separators on Windows (`c:\\…` from the editor, `C:\\…` from git; review FP4): compared
+  // by `keyOf`, which folds case where paths are Windows paths.
+  const windows = process.platform === 'win32' || /^[A-Za-z]:[\\/]/.test(root);
+  /** @param {string} f */
+  const keyOf = (f) => { const k = f.replace(/\\/g, '/'); return windows ? k.toLowerCase() : k; };
+  /** @type {Map<string, FileRec>|null} */
+  let byKey = null;
+  /** @param {string} f @returns {FileRec|undefined} */
+  function recOf(f) {
+    if (!byKey) { byKey = new Map(); for (const rec of byFile.values()) byKey.set(keyOf(rec.file), rec); }
+    return byFile.get(f) || byKey.get(keyOf(f));
+  }
+  /** @param {string} f @returns {string} `f`'s project directory, read or derived. */
+  function projectOfFile(f) {
+    const rec = recOf(f);
+    if (rec) return rec.project;
+    const rel = root ? path.relative(root, f).split(path.sep).join('/') : f;
+    return projectOf(rel.replace(/\\/g, '/'));
+  }
+  /**
+   * Which projects the C# extension has loaded when it has loaded `own` (review FP1, FP3):
+   * those a solution file that lists `own` also lists (`own` too). With no solution file in
+   * the repository, the extension opens every project: all. With solution files that do not
+   * list `own`, none: `own` is outside the opened solution, so the server answers its file
+   * alone and no omission is evidence. Stable for the index, unlike what the answers show.
+   * Residual: with several solution files, one the extension did not open may list both.
+   * @param {string} own @returns {(project: string) => boolean}
+   */
+  function loadedWith(own) {
+    if (!solutions.length) return () => true;
+    /** @type {Set<string>} */
+    const peers = new Set();
+    for (const list of solutions) if (list.includes(own)) for (const p of list) peers.add(p);
+    return (p) => peers.has(p);
+  }
+  /** @param {string} own @returns {Set<string>} The projects `own` references, directly or not. */
+  function referencedBy(own) {
+    /** @type {Set<string>} */
+    const out = new Set();
+    const stack = [...(projectRefs[own] || [])];
+    while (stack.length) {
+      const p = /** @type {string} */ (stack.pop());
+      if (out.has(p) || p === own) continue;
+      out.add(p);
+      stack.push(...(projectRefs[p] || []));
+    }
+    return out;
+  }
+  /** @param {FileRec} rec @param {number} pos Whether `pos` is inside an `#if` region of `rec`. */
+  const inConditional = (rec, pos) => rec.conditional.some(([a, b]) => pos >= a && pos < b);
+
+  /**
+   * Whether the server's empty answer for the method at `pos` should have held a caller
+   * (review M1, FP2): the index lists a direct call, or, with `askedInterface`, a call through
+   * an interface, that the cross-check would count too: a call site outside every `#if`
+   * region, in a project loaded with the method's (`loadedWith`), and, without `withTests`,
+   * not in a test file. A call through a base is never evidence (Roslyn's override query does
+   * not list it). Residual: a call the index cannot tell between same-arity overloads counts
+   * for each of them.
+   * @param {{ file: string, pos: number, name: string, className: string|null, askedInterface: boolean, withTests: boolean }} target
+   * @returns {boolean}
+   */
+  function seesCallsOf({ file, pos, name, className, askedInterface, withTests }) {
+    const { isTestPath } = require('../../engine/diff');
+    const target = recOf(file);
+    const loaded = loadedWith(projectOfFile(file));
+    const answer = callersOfWithStatus({ file: target ? target.file : file, pos, name, className });
+    return answer.callers.some((c) => {
+      const rec = recOf(c.file);
+      if (!rec || !(!c.via || (c.via === 'interface' && askedInterface))) return false;
+      if (!withTests && isTestPath(rec.rel)) return false;
+      return loaded(rec.project) && c.callSites.some((site) => !inConditional(rec, site.start));
+    });
+  }
+
+  /**
+   * A type for the load check (review S6, FP1): one the server must have loaded if it loaded
+   * `file`'s project, and that a workspace symbol search finds by name alone. It is declared
+   * once in the index by simple name, not partial, generated, nested, generic, in a test file,
+   * a Razor/XAML project or inside an `#if` region (a target framework may compile it out);
+   * in a project other than `file`'s that is loaded with it (`loadedWith`) and, without
+   * solution files, that `file`'s project references. Preferred: a project `file`'s
+   * references, then the longest name (a short one matches many symbols fuzzily, N6), then
+   * by path. Null when there is none: the check is skipped, never failed.
+   * @param {{ file: string }} target
+   * @returns {{ name: string, file: string, project: string }|null}
+   */
+  function typeForLoadCheck({ file }) {
+    const { isTestPath } = require('../../engine/diff');
+    const ownProject = projectOfFile(file);
+    const loaded = loadedWith(ownProject);
+    const refs = referencedBy(ownProject);
+    /** @param {string} p */
+    const eligible = (p) => p !== ownProject && loaded(p) && (solutions.length > 0 || refs.has(p));
+    /** @type {Map<string, number>} */
+    const count = new Map();
+    /** @type {Array<{ name: string, file: string, project: string, pos: number }>} */
+    const candidates = [];
+    for (const rec of byFile.values()) {
+      for (const t of rec.fileTypes.values()) count.set(t.simple, (count.get(t.simple) || 0) + 1);
+    }
+    for (const list of typesByKey.values()) {
+      for (const t of list) {
+        count.set(t.simple, (count.get(t.simple) || 0) + (t.parts.length ? 1 : 0));
+        const rec = t.parts[0];
+        if (!rec || t.parts.length !== 1 || t.partial || t.generated || t.outer || t.arity || rec.ui || !eligible(t.project) || isTestPath(rec.rel)) continue;
+        if (inConditional(rec, t.namePos)) continue;
+        candidates.push({ name: t.simple, file: rec.file, project: t.project, pos: t.namePos });
+      }
+    }
+    const rank = (/** @type {{ project: string }} */ c) => (refs.has(c.project) ? 0 : 1);
+    candidates.sort((x, y) => rank(x) - rank(y) || y.name.length - x.name.length || (x.file < y.file ? -1 : x.file > y.file ? 1 : x.pos - y.pos));
+    const pick = candidates.find((c) => count.get(c.name) === 1);
+    return pick ? { name: pick.name, file: pick.file, project: pick.project } : null;
+  }
+
+  return { symbolAt, callersOfWithStatus, directCallersOf, missedCallersOf, seesCallsOf, typeForLoadCheck, unresolvedCallsTo, size: byFile.size, skipped, scopeNote, byFile, undeclaredBase, targetsAt, dispatchOf };
+}
+
+/**
+ * The spans of `text` inside any `#if` … `#endif` (the active branch too, from the `#if`
+ * line to its `#endif` line): code there is compiled or not by the configuration (`DEBUG`,
+ * a target framework), which the index does not know (review S4). A `#` line in a
+ * multi-line string counts as a directive here: a span too many, never one too few. Pure.
+ * @param {string} text @returns {Array<[number, number]>} outermost spans, in order
+ */
+function conditionalSpans(text) {
+  if (!/#\s*if/.test(text)) return [];
+  /** @type {Array<[number, number]>} */
+  const spans = [];
+  let depth = 0;
+  let start = 0;
+  for (const m of text.matchAll(/^[ \t]*#[ \t]*(if|endif)\b[^\n]*/gm)) {
+    if (m[1] === 'if') { if (depth++ === 0) start = /** @type {number} */ (m.index); } else if (depth > 0 && --depth === 0) spans.push([start, /** @type {number} */ (m.index) + m[0].length]);
+  }
+  if (depth > 0) spans.push([start, text.length]);
+  return spans;
 }
 
 /**
@@ -2360,4 +2770,4 @@ function implicitUsingsOf(csproj) {
   return /Sdk="Microsoft\.NET\.Sdk\.Web"/i.test(csproj) ? WEB_IMPLICIT_USINGS : IMPLICIT_USINGS;
 }
 
-module.exports = { createCsharpSyntacticIndex, implicitUsingsOf, IMPLICIT_USINGS, WEB_IMPLICIT_USINGS, MAX_FILE_BYTES, MAX_CHAIN_DEPTH, MAX_HIERARCHY };
+module.exports = { createCsharpSyntacticIndex, conditionalSpans, implicitUsingsOf, IMPLICIT_USINGS, WEB_IMPLICIT_USINGS, MAX_FILE_BYTES, MAX_CHAIN_DEPTH, MAX_HIERARCHY };

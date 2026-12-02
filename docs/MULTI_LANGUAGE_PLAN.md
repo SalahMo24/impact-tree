@@ -1,4 +1,4 @@
-# Multi-language plan: Go first, then Python and Java
+# Multi-language plan: Go first, then Python, Java and C#
 
 Written 2026-10-24 from `main` at 74fe842. Follows the rules in `CODING_STYLE.md` and the
 task style of `UX_PLAN.md` (gates are owner decisions; every task has acceptance).
@@ -1213,6 +1213,34 @@ on unchanged code, so S2's "identical" has something to compare against. Test re
 `py-a`, `py-a-seams` on `seams-1600`; leave `py-a-pr` alone, it is the owner's). Oracles
 and caches: `go-verify.js` (go/parser, callgraph; about 1.5 min cached), `py-verify.js`
 (ast, Jedi). Scratch: `<scratchpad>/`.
+
+## Part C: C# (done, 2026-12-02)
+
+C# follows Java's shape: the editor asks Roslyn (Microsoft's C# extension) for the call
+hierarchy, and the preview, the CLI and editors without that extension use a syntax index
+(`src/languages/csharp/`). The decisions that differ from Java:
+
+- **Members and keys.** Methods, constructors (a primary constructor is the type's
+  constructor), interface and `abstract` members (body-less properties and indexers too),
+  explicit implementations, properties and indexers with bodies, operators and conversions.
+  Keys carry parameter types as written, generic arguments erased, `?` kept. New kind
+  `default-changed`; `async` follows the return type, never the keyword.
+- **Calls through interfaces (DI).** An implementing method lists its interface member's
+  callers, labelled "through `IFoo`", and stays incomplete; a generic interface is matched per
+  instantiation.
+- **Entry points.** Controller actions with routes, minimal APIs, gRPC services, hosted
+  services, `Main` and top-level statements (`src/engine/entry-points-csharp.js`). MediatR
+  handlers end unknown until `Send`/`Publish` is followed.
+- **Editor safety.** The syntax index runs in a worker (8000 files / 96 MiB). Each Roslyn
+  answer is cross-checked against it, and a load check asks for one type of another project,
+  so a solution that failed to load never reads as complete. The warm-up flags reset when a
+  load ends.
+- **Measured.** Outline and keys equal Roslyn's on two code bases; the syntax index has no
+  wrong direct caller (82.9% recall); the editor, on 10 merged pull requests, found every
+  changed member, no wrong direct caller, and every missed caller on an incomplete answer.
+
+Follow-ups: MediatR `Send`/`Publish` edges, overriders when `virtual` is removed or `sealed`
+added, Razor/Blazor/XAML callers, F# and Visual Basic.
 
 ## Order
 

@@ -44,6 +44,7 @@ const { realClock } = require('../engine/clock');
  *   expectReload: () => void,
  *   beginAnalysis: () => void,
  *   forgetReferences: () => void,
+ *   workspaceSymbols: (query: string, timeoutMs?: number) => Promise<Array<{ name: string, file: string }>|null>,
  * }} VscodeServices
  * - `isWarm()`: a caller query (incoming calls) answered, so the server has the project
  *   loaded and caller queries get the ordinary deadline.
@@ -51,7 +52,8 @@ const { realClock } = require('../engine/clock');
  *   list, which needs only one parsed file. Until then empty answers are retried, since a
  *   server that is not up answers nothing.
  * - `expectReload()`: the server is about to reload its projects (a checkout moved the
- *   worktree under it): treat it as cold again.
+ *   worktree under it), or a load just ended (C#): treat it as cold again. A warm-up or
+ *   caller query sent before the call and answered after it does not make it warm again.
  * - `forgetReferences()`: drops every kept reference answer (a file changed).
  * - `beginAnalysis()`: a new analysis starts. Cold queries still queued from the previous
  *   one ask nothing and reject, and the new analysis gets the whole cold budget.
@@ -283,6 +285,11 @@ function createVscodeServices({
   // no project load.
   let serverWarm = false;
   let callersReady = false;
+  // Bumped by `expectReload()` (review S2): a request sent before a reload began must not set
+  // `serverWarm`/`callersReady` when it answers after it, or a warm-up answered by a server
+  // still loading would mark the loaded server warm again. Each setter compares the value it
+  // captured before sending.
+  let loadGeneration = 0;
   /** @type {Set<string>} */
   const symbolsAnsweredFor = new Set();
   // Cache: reference answers, and queries still running, so one analysis asks the server
@@ -296,9 +303,6 @@ function createVscodeServices({
   // A retry run (session.js, `retry`) does not begin an analysis: its kept answers stand.
   /** @type {Map<string, { asked: Promise<import('../languages/types').ServerLocation[]|null>, warm: boolean, settled: boolean }>} */
   const referencesAsked = new Map();
-  // `expectReload()` calls so far: a reference answer asked before one does not mark the
-  // reloading server as up.
-  let reloads = 0;
   if (scratchDir) {
     sweepBaseCopies(scratchDir, { clock }).then(
       (removed) => { if (removed) trace(`removed ${removed} leftover base-side cop${removed === 1 ? 'y' : 'ies'} from ${scratchDir}`); },
@@ -468,25 +472,35 @@ function createVscodeServices({
 
   /**
    * The callers in an incoming-calls answer, as CallerRows. A call whose caller's file
-   * cannot be read is left out, as its position cannot be converted; a malformed answer is
-   * no answer (null).
+   * cannot be read (not on disk, or not a `file:` document, such as a source-generated
+   * one) is left out, as its position cannot be converted, and listed by its location: the
+   * answer is then `{ rows, unreadable }` (S7b, `LanguageServices.incomingCalls`). A caller
+   * in Impact Tree's own base-side copy (under `scratchDir`; a server that opened it, such
+   * as Pylance, can list it after it is removed) is left out without being listed. A
+   * malformed answer is no answer (null).
    * @param {unknown} calls
-   * @returns {import('../engine/caller-contract').CallerRow[]|null}
+   * @returns {import('../engine/caller-contract').CallerRow[]|{ rows: import('../engine/caller-contract').CallerRow[], unreadable: string[] }|null}
    */
   function toCallerRows(calls) {
     if (!Array.isArray(calls)) return null;
     /** @type {import('../engine/caller-contract').CallerRow[]} */
     const rows = [];
+    /** @type {string[]} */
+    const unreadable = [];
     for (const c of calls) {
       const from = isObject(c) ? c.from : null;
-      const f = isObject(from) ? fsPathOf(from.uri) : null;
+      const uri = isObject(from) ? from.uri : null;
+      const notFile = isObject(uri) && typeof uri.scheme === 'string' && uri.scheme !== 'file';
+      const f = notFile ? null : fsPathOf(uri);
       // Only the start of the caller's name is used, so only it is required.
       const start = isObject(from) && isObject(from.selectionRange) ? from.selectionRange.start : null;
-      if (!isObject(from) || !f || !isPosition(start) || typeof from.name !== 'string') return null;
+      if (!isObject(from) || (!f && !notFile) || !isPosition(start) || typeof from.name !== 'string') return null;
       const fromRanges = c.fromRanges === undefined || c.fromRanges === null ? [] : c.fromRanges;
       if (!Array.isArray(fromRanges) || !fromRanges.every(isRange)) return null;
+      if (!f) { unreadable.push(String(uri)); continue; }
+      if (isOwnCopy(f)) continue;
       const offset = positionToOffset(f, start.line, start.character);
-      if (offset == null) continue;
+      if (offset == null) { unreadable.push(f); continue; }
       const callSites = fromRanges.map((r) => ({
         start: positionToOffset(f, r.start.line, r.start.character),
         end: positionToOffset(f, r.end.line, r.end.character),
@@ -497,7 +511,14 @@ function createVscodeServices({
         callSites: /** @type {Array<{ start: number, end: number }>} */ (callSites),
       });
     }
-    return rows;
+    return unreadable.length ? { rows, unreadable } : rows;
+  }
+
+  /** Whether `file` (absolute) is under `scratchDir`: one of Impact Tree's base-side copies. @param {string} file */
+  function isOwnCopy(file) {
+    if (!scratchDir) return false;
+    const rel = path.relative(scratchDir, file);
+    return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
   }
 
   /**
@@ -506,6 +527,7 @@ function createVscodeServices({
    */
   async function incomingCallsWithin(item, timeoutMs) {
     const release = isObject(item) ? slotOfItem.get(item) : undefined;
+    const generation = loadGeneration;
     let calls;
     try {
       calls = await withDeadline(() => requestProvider('vscode.provideIncomingCalls', [item], release), timeoutMs, 'vscode.provideIncomingCalls', clock);
@@ -513,7 +535,7 @@ function createVscodeServices({
     // Refused before it was sent (the request cap) or timed out first: the item is done.
     finally { if (release) release(); }
     if (!Array.isArray(calls)) return null;
-    callersReady = true;
+    if (generation === loadGeneration) callersReady = true;
     return toCallerRows(calls);
   }
 
@@ -530,8 +552,10 @@ function createVscodeServices({
       const at = editorPosition(doc, pos);
       const maxAttempts = serverWarm ? 1 : retries + 1;
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        // An answer to a request sent before a reload does not make the reloaded server warm (N1).
+        const generation = loadGeneration;
         const items = await prepareItems(at, queryTimeoutMs);
-        if (Array.isArray(items) && items.length) { serverWarm = true; return items; }
+        if (Array.isArray(items) && items.length) { if (generation === loadGeneration) serverWarm = true; return items; }
         if (serverWarm) break;           // the server is up: no hierarchy item for this symbol
         onRetry();
         if (attempt < maxAttempts - 1) await sleep(retryDelayMs * (attempt + 1));
@@ -562,8 +586,9 @@ function createVscodeServices({
         if (unserved(doc)) return null;
         const at = editorPosition(doc, pos);
         for (let attempt = 1; left() > 0; attempt++) {
+          const generation = loadGeneration;
           const items = await prepareItems(at, left());
-          if (Array.isArray(items) && items.length) { serverWarm = true; return items; }
+          if (Array.isArray(items) && items.length) { if (generation === loadGeneration) serverWarm = true; return items; }
           if (serverWarm) return [];
           onRetry();
           await sleep(Math.min(250 * attempt, 2000, left()));
@@ -779,10 +804,10 @@ function createVscodeServices({
       const forget = () => { if (referencesAsked.get(key) === entry) referencesAsked.delete(key); };
       // Kept only when trusted: a list, and non-empty or asked of a server that was up (an
       // empty list from a loading server is retried by its callers). A failure is never kept.
-      const reloadsWhenAsked = reloads;
+      const generation = loadGeneration;
       asked.then((locations) => {
         // A list asked before a reload says nothing about the reloading server.
-        if (Array.isArray(locations) && locations.length && reloads === reloadsWhenAsked) serverWarm = true;
+        if (Array.isArray(locations) && locations.length && generation === loadGeneration) serverWarm = true;
         if (Array.isArray(locations) && (locations.length || entry.warm)) entry.settled = true;
         else forget();
       }, forget);
@@ -812,16 +837,22 @@ function createVscodeServices({
       const p = offsetToPosition(doc.file, pos);
       if (!p) return false;
       const at = { uri: vscode.Uri.file(doc.file), position: new vscode.Position(p.line, p.character) };
+      const generation = loadGeneration;
       try {
         const items = await prepareItems(at, left(), 'language-server warm-up');
         if (Array.isArray(items) && items.length && left() > 0) {
-          serverWarm = true;
+          if (generation === loadGeneration) serverWarm = true;
           const sent = () => releaseItems(items);
           try { await withDeadline(() => requestProvider('vscode.provideIncomingCalls', [items[0]], sent), left(), 'language-server warm-up', clock); }
           finally { sent(); }
-          callersReady = true;
-          trace(`language server warm after ${clock.now() - started}ms`);
-          return true;
+          // A reload began while this was asked (review S2): the answer proves nothing about
+          // the reloaded projects; warm again within what is left.
+          if (generation === loadGeneration) {
+            callersReady = true;
+            trace(`language server warm after ${clock.now() - started}ms`);
+            return true;
+          }
+          trace('language-server warm-up: answered from before a reload; asking again');
         }
         if (Array.isArray(items)) releaseItems(items);
       } catch { /* server still starting */ }
@@ -832,15 +863,35 @@ function createVscodeServices({
     return false;
   }
 
+  /**
+   * The workspace symbols named `query` (`vscode.executeWorkspaceSymbolProvider`), as their
+   * name and file: C#'s load check (review S6) asks for one type of another project. Null
+   * when the request fails or times out: no evidence either way. Never rejects.
+   * @param {string} query @param {number} [timeoutMs]
+   * @returns {Promise<Array<{ name: string, file: string }>|null>}
+   */
+  async function workspaceSymbols(query, timeoutMs = queryTimeoutMs) {
+    try {
+      const found = await ask('vscode.executeWorkspaceSymbolProvider', [query], timeoutMs);
+      if (!Array.isArray(found)) return null;
+      return found.filter((x) => isObject(x) && x.location && x.location.uri && typeof x.location.uri.fsPath === 'string')
+        .map((x) => ({ name: String(x.name), file: x.location.uri.fsPath }));
+    } catch (e) {
+      trace(`workspace symbols for "${query}" failed: ${e && /** @type {any} */ (e).message}`);
+      return null;
+    }
+  }
+
   return {
     ...warmScope,
     callerQuery,
     warmUp,
+    workspaceSymbols,
     isWarm: () => callersReady,
     isServerWarm: () => serverWarm,
     forgetReferences() { referencesAsked.clear(); },
     expectReload() {
-      reloads++;
+      loadGeneration++;
       serverWarm = false;
       callersReady = false;
       coldSpentMs = 0;
