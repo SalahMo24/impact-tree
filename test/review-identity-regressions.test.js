@@ -220,3 +220,19 @@ test('local review identities reuse the base texts the analysis loaded', async (
     fs.rmSync(repo, { recursive: true, force: true });
   }
 });
+
+test('a whole-file row reads and hashes its file once per identity, not on every id', () => {
+  let asked = 0;
+  const fileRevision = (rel) => { asked++; return rel === 'gone.json' ? null : `token-of-${rel}`; };
+  const identity = createReviewIdentity(ts, root, { headText: () => null, baseText: () => null, fileRevision });
+  const row = { type: 'file', relPath: 'package-lock.json' };
+  for (let i = 0; i < 5; i++) assert.equal(identity(row), 'file:package-lock.json:token-of-package-lock.json');
+  assert.equal(asked, 1);
+  // A file with no revision stays without an id, also asked once.
+  assert.equal(identity({ type: 'file', relPath: 'gone.json' }), null);
+  assert.equal(identity({ type: 'file', relPath: 'gone.json' }), null);
+  assert.equal(asked, 2);
+  // The next analysis's identity reads the file again.
+  createReviewIdentity(ts, root, { headText: () => null, baseText: () => null, fileRevision })(row);
+  assert.equal(asked, 3);
+});

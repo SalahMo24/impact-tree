@@ -353,16 +353,17 @@ test('timed-out provider commands keep their admission slots until the provider 
     }, async create => {
       const resolver = create({ repoRoot: repo.dir, queryTimeoutMs: 20, coldBudgetMs: 0, filterInherited: false, clock });
       const file = path.join(repo.dir, 'a.js');
-      const running = Array.from({ length: 32 }, () => resolver.incomingWithStatus(file, 9));
+      // 32 positions: queries at one position share one request.
+      const running = Array.from({ length: 32 }, (_, i) => resolver.incomingWithStatus(file, i));
       await until(() => calls === 32);
       assert.equal(calls, 32);
-      const blocked = await resolver.incomingWithStatus(file, 9);
+      const blocked = await resolver.incomingWithStatus(file, 40);
       assert.equal(blocked.complete, false);
       assert.match(blocked.reason, /32 outstanding requests/);
       await clock.advance(20);
       assert.ok((await Promise.all(running)).every(answer => !answer.complete));
       resolver.clear();
-      assert.match((await resolver.incomingWithStatus(file, 9)).reason, /32 outstanding requests/);
+      assert.match((await resolver.incomingWithStatus(file, 40)).reason, /32 outstanding requests/);
       assert.equal(calls, 32, 'clear/timeouts do not create more uncancellable provider requests');
       held.resolve([{}]); await flush(); hanging = false;
       assert.equal((await resolver.incomingWithStatus(file, 9)).complete, true);

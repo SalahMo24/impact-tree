@@ -508,7 +508,7 @@ function createSession(vscode, { log: logToChannel, review, checkpoint, indexing
     if (st.warmUpMs) log(`  server warm-up ${(st.warmUpMs / 1000).toFixed(1)}s (paid once per window)`);
     log(`  WALL ${wall.toFixed(1)}s   (query time sums to ${(st.incomingMs / 1000).toFixed(1)}s across ${result.concurrency} workers — overlapping, not additive)`);
     if (result.impactPathsMeta) log(`  entry-point walk ${(result.impactPathsMeta.walkMs / 1000).toFixed(1)}s after the callers, for ${Object.keys(result.impactPaths || {}).length} changed function(s)`);
-    log(`  queries: ${st.incomingCalls}  min ${st.minMs}ms / median ${st.medianMs}ms / max ${st.maxMs}ms`);
+    log(`  queries: ${st.incomingCalls}${st.hierarchyShared ? ` (${st.hierarchyShared} served from another query's call hierarchy)` : ''}  min ${st.minMs}ms / median ${st.medianMs}ms / max ${st.maxMs}ms`);
     log(`  ${st.cacheHits} cache hits · ${st.warmupRetries} warmup retries · ${st.skipped} unresolved · ${st.resolvedEmpty} resolved-but-empty${st.unseenUsers ? ` · ${st.unseenUsers} used in files the editor does not search` : ''}`);
     log(`  cqrs: +${st.cqrsEdges} edges / ${st.cqrsSuppressed} handlers de-noised`);
     if (st.valueUsesDropped) log(`  precision: -${st.valueUsesDropped} caller(s) that only use the function as a value, not call it (Go, Python)`);

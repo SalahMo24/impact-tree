@@ -56,6 +56,12 @@ function createReviewIdentity(ts, repo, { headText, baseText, fileRevision, reco
   // Invalidation: none; the next analysis builds a new identity. Disposal: garbage with
   // the identity.
   const cache = new Map();
+  // Cache: the content token of each whole-file row (`fileRevision`), which reads and
+  // hashes the whole file: the tree asks for a row's id on every render and tick. Owner,
+  // invalidation and disposal as for `cache`; key: repository-relative path. As for a
+  // symbol, an edit after the first read changes the id at the next analysis.
+  /** @type {Map<string, string|null>} */
+  const fileTokens = new Map();
   // An entry keeps ids and hashes, not syntax trees: it lives as long as the review does.
   const read = (file) => {
     if (cache.has(file)) return cache.get(file);
@@ -128,7 +134,9 @@ function createReviewIdentity(ts, repo, { headText, baseText, fileRevision, reco
     // is identified as that row was, so a tick stored under it stays a tick.
     const topLevel = n.type === 'outside' || (n.type === 'file' && Array.isArray(n.ranges));
     if (n.type === 'file' && !topLevel) {
-      const token = n.relPath ? fileRevision(n.relPath) : null;
+      if (!n.relPath) return null;
+      if (!fileTokens.has(n.relPath)) fileTokens.set(n.relPath, fileRevision(n.relPath));
+      const token = fileTokens.get(n.relPath);
       return token == null ? null : `file:${n.relPath}:${token}`;
     }
     const file = n.file || n.absPath || (n.relPath && path.join(repo, n.relPath));

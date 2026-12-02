@@ -33,6 +33,8 @@ function createVscodeResolver({
     incomingCalls: 0, incomingMs: 0, cacheHits: 0, warmupRetries: 0,
     skipped: 0, resolvedEmpty: 0, cqrsEdges: 0, cqrsSuppressed: 0, durations: [], emptyAt: [],
     inheritedDropped: 0, unseenUsers: 0, valueUsesDropped: 0, callerTargetQueries: 0, pathEdgeQueries: 0,
+    // Call-hierarchy answers served from another query at the same position (`hierarchyAt`).
+    hierarchyShared: 0,
   });
   const stats = initialStats();
   // Validates the deadlines and budgets (see createVscodeServices for each one's range and
@@ -54,6 +56,15 @@ function createVscodeResolver({
   // is never cached. Disposal: `session.dispose()` drops the resolver and with it both maps.
   const cache = new Map();
   const queryStates = new Map();
+  // Cache: the server's call-hierarchy answer at a position, before any language extras,
+  // and queries still running. Both scopes (with and without tests) start from the same
+  // answer and differ only in what the extras do with it, so the impact walk's production
+  // query and its later question with tests (a top's test callers) share one round trip.
+  // Owner and lifetime as for `cache`. Key: file#position. Kept: answers that are ready;
+  // one that is not is dropped when it settles, so asking again can still succeed.
+  // A retry run (session.js, `retry`) does not clear: its ready answers stand, as `cache`'s do.
+  /** @type {Map<string, { asked: Promise<any>, warm: boolean, settled: boolean }>} */
+  const hierarchies = new Map();
   // Clearing starts a new analysis. The editor cannot cancel an older query, so its
   // late answer must not repopulate these maps after the replacement has cleared them.
   let generation = 0;
@@ -79,6 +90,24 @@ function createVscodeResolver({
       extrasByLanguage.set(language.id, extras);
     }
     return extras;
+  }
+
+  /**
+   * The call hierarchy at a position, asked once per analysis while its answer is ready.
+   * A query still running is shared only with one asked in the same phase (cold or warm),
+   * so a warm query never inherits a cold query's deadline, or the other way round.
+   */
+  function hierarchyAt(file, pos, options) {
+    const key = `${file}#${pos}`;
+    const warm = services.isWarm();
+    const known = hierarchies.get(key);
+    if (known && (known.settled || known.warm === warm)) { stats.hierarchyShared++; return known.asked; }
+    const asked = queryHierarchy(services, headDoc(file), pos, options);
+    const entry = { asked, warm, settled: false };
+    hierarchies.set(key, entry);
+    const forget = () => { if (hierarchies.get(key) === entry) hierarchies.delete(key); };
+    asked.then((a) => { if (a && a.ready) entry.settled = true; else forget(); }, forget);
+    return asked;
   }
 
   async function warmUp(file, pos, options) {
@@ -121,7 +150,7 @@ function createVscodeResolver({
     if (isHandler) stats.cqrsSuppressed++;
     const retryRejected = languageExtras?.retryRejected ?? null;
     const gate = languageExtras?.queryGate ?? null;
-    const answer = isHandler ? { ready: true, rows: [] } : await queryHierarchy(services, headDoc(file), pos, { retryRejected, gate });
+    const answer = isHandler ? { ready: true, rows: [] } : await hierarchyAt(file, pos, { retryRejected, gate });
     if (startedGeneration !== generation) return staleAnswer();
     const { ready } = answer;
     const dt = clock.now() - t;
@@ -136,7 +165,7 @@ function createVscodeResolver({
     // `filter` drops what the server over-reports; `moreCallers` adds what it cannot see.
     const applied = await applyCallerExtras(answer, {
       extras: languageExtras, query: extras, file, pos, withTests,
-      askAt: (f, p) => queryHierarchy(services, headDoc(f), p, { retryRejected, gate }),
+      askAt: (f, p) => hierarchyAt(f, p, { retryRejected, gate }),
       isStale: () => startedGeneration !== generation,
     });
     if (applied.stale) return staleAnswer();
@@ -225,6 +254,7 @@ function createVscodeResolver({
     },
     invalidate(file) {
       for (const k of [...cache.keys()]) if (k.includes(file)) cache.delete(k);
+      for (const k of [...hierarchies.keys()]) if (k.startsWith(`${file}#`)) hierarchies.delete(k);
       for (const k of [...queryStates.keys()]) if (k.slice(1).startsWith(`${file}#`)) queryStates.delete(k);
     },
     clear() {
@@ -232,6 +262,7 @@ function createVscodeResolver({
       services.beginAnalysis();
       cache.clear();
       queryStates.clear();
+      hierarchies.clear();
       for (const extras of extrasByLanguage.values()) extras.clear();
       for (const key of Object.keys(stats)) delete stats[key];
       Object.assign(stats, initialStats());
