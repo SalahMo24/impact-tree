@@ -234,7 +234,7 @@ test('review S7: a notice that puts a language\'s every answer in doubt is named
   const [, two] = await sidebar.getChildren(groups[1]);
   assert.deepEqual((await sidebar.getChildren(two)).map((r) => r.label), ['a.ts'], 'the notice left the tree for the hover');
   const item = sidebar.getTreeItem(two);
-  assert.equal(item.description, 'someone  ·  C# callers incomplete');
+  assert.equal(item.description, 'C# callers incomplete  ·  someone', 'first, so a narrow sidebar does not cut it off');
   assert.match(item.tooltip, /^C#: the language server misses code/);
   // No C# call hierarchy at all (the probe said no): named too; nothing else: no marker.
   assert.deepEqual(incompleteLanguageMarkers({ warnings: [`${NO_HIERARCHY_NOTE} (the C# extension is not installed)`] }), ['C# from syntax only']);
