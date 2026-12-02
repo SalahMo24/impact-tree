@@ -25,7 +25,7 @@ tests), `saveSnapshot` was updated to catch it; `appendEntry` and `renameRow` we
 lists these files alphabetically.
 
 Impact Tree is a workbench for a human reviewing code, not a bot that posts findings. It
-runs in VS Code and Cursor, on TypeScript, JavaScript, Go, Python and Java.
+runs in VS Code and Cursor, on TypeScript, JavaScript, Go, Python, Java and C#.
 
 ## What you can review
 
@@ -120,9 +120,10 @@ silently-omitted optional parameter outranks a signature break that `tsc` alread
 | Go | Analysed through the [Go extension](https://marketplace.visualstudio.com/items?itemName=golang.go)'s language server, gopls | Changed functions and signature kinds from the PR's text; callers from **syntax only**, in the PR's own Go files and changed tests (check out the PR to find them all) | Changed functions and signature kinds from the text; callers from **syntax only**, across the Go module(s) the changed files are in |
 | Python | Analysed through the editor's Python language server, Pyright ([Pylance](https://marketplace.visualstudio.com/items?itemName=ms-python.vscode-pylance) in VS Code, Cursor's Python extension in Cursor) | Changed functions and signature kinds from the PR's text; callers from **syntax only**, in the PR's own files and changed tests (check out the PR to find them all) | Changed functions and signature kinds from the text; callers from **syntax only**, across the repository's Python files |
 | Java | Analysed through Red Hat's [Language Support for Java](https://marketplace.visualstudio.com/items?itemName=redhat.java) (Eclipse JDT LS, "jdtls") | Changed methods and signature kinds from the PR's text; callers from **syntax only**, in the PR's own Java files and changed tests (check out the PR to find them all) | Changed methods and signature kinds from the text; callers from **syntax only**, across the repository's Java files |
-| Kotlin, C#, Ruby, Rust, PHP, Swift, C, C++, Scala | Listed as "*Language* · not analysed yet" | Same | Same |
+| C# | Analysed through Microsoft's [C# extension](https://marketplace.visualstudio.com/items?itemName=ms-dotnettools.csharp) (the Roslyn language server); without it, callers from **syntax only** across the repository | Changed members and signature kinds from the PR's text; callers from **syntax only**, in the PR's own C# files and changed tests (check out the PR to find them all) | Changed members and signature kinds from the text; callers from **syntax only**, across the repository's C# files |
+| Kotlin, Ruby, Rust, PHP, Swift, C, C++, Scala | Listed as "*Language* · not analysed yet" | Same | Same |
 
-A file that was not analysed never reads as having no impact. A Go, Python or Java file Impact
+A file that was not analysed never reads as having no impact. A Go, Python, Java or C# file Impact
 Tree could not analyse (its language server gave no answer, for example) is amber, counts toward **needs attention**
 until you mark it reviewed, and its tooltip and Details say why.
 
@@ -289,13 +290,93 @@ until you mark it reviewed, and its tooltip and Details say why.
   within the indexed files on the 12 pull requests: 100% precision and 99.2% recall in
   the CLI and in the preview, every miss on an answer marked incomplete.
 
-### C# (in progress)
+### C#
 
+- **Needs Microsoft's C# extension** (`ms-dotnettools.csharp`) and a .NET SDK. Impact Tree
+  starts the extension when a diff has C# files, and the first review waits for it to load
+  the solution ("Waiting for the C# language server (Roslyn) to load the projects… N s"),
+  then reads callers from the syntax index if the load takes too long. Roslyn
+  starts its build host with the `dotnet` on your `PATH`, and it needs the projects'
+  packages restored. Where the C# extension is not installed (Cursor, for example, has
+  its own C# extension instead), callers come from the syntax index described below, and each
+  answer says so ("no answer from a C# call hierarchy: callers from syntax").
+- **When the projects did not load**, Roslyn still answers from the open file alone. Impact
+  Tree checks each answer against the syntax index, and once per load asks Roslyn for one type
+  of another project of the solution. If either shows Roslyn missed something, the missed
+  callers are added, every C# answer of that review is marked incomplete, and the review row
+  reads **C# callers incomplete**, with the reason in its tooltip. Calls under `#if`/`#else`
+  and callers in projects outside the loaded solution do not count as missed.
+- **Changed members** are the methods, constructors (a primary constructor's parameter list
+  is the type's constructor), properties and indexers with bodies, interface and `abstract`
+  members (body-less properties and indexers included), explicit interface implementations
+  (`Store.IStore.Get(int)`), operators and conversions, nested types included. They are keyed
+  by their parameter types as written, without namespaces, generic arguments erased and `?`
+  kept (`UserManager.GetUserById(Guid)`, `Repo<1>.Find(int?)`), so each overload is its own
+  row; one overload out and one in pair as a signature change, as in Java. Local functions and
+  lambdas are part of their method's body; top-level statements are one member named after
+  the file. Auto-properties, fields and events are not members: a `required` or `init` change
+  or a DTO's shape has no row.
+- **Signatures** compare parameters (with `ref`/`out`/`in`/`params`/`this`), the return type
+  and type parameters. A changed default value is **default changed** (callers that omit the
+  argument get the new value; C# compiles defaults into the caller). `async` follows the return
+  type, never the keyword. Access that is not a superset of the old (`public` ⊃ `protected
+  internal` ⊃ `protected`, `internal` ⊃ `private protected` ⊃ `private`), or `static` added
+  or removed, is **access changed**. A new `throw new X(…)` in the method's own body is a new
+  throw path. A `?` added to `string`, `object`, `dynamic` or an array is no change; on other
+  types it is a type change, since without the compiler Impact Tree cannot tell a reference
+  type from a value type. Attribute changes and `virtual` removed or `sealed` added show in
+  the header diff with no kind.
 - **Calls through an interface or an override** are listed on the implementing method,
-  labelled "through `IFoo`" (or "through `Base`"): such a call may run this method or
-  another implementation, so the answer stays incomplete. When a PR changes both `IFoo.M`
-  and `Impl.M`, the same callers show twice — as direct callers of `IFoo.M` and, labelled
-  "through `IFoo`", of `Impl.M`. That is expected.
+  labelled "through `IFoo`" (or "through `Base`"). Such a call may run this method or
+  another implementation, so the answer stays incomplete and says how many implementations
+  were seen. A class that implements `IFoo<A>` and `IFoo<B>` gets each instantiation's calls
+  on its own overload. When a PR changes both `IFoo.M` and `Impl.M`, the same callers show
+  twice — as direct callers of `IFoo.M` and, labelled "through `IFoo`", of `Impl.M`. That is
+  expected.
+- **Read as incomplete, never "all callers updated":** a member used as a method group or
+  delegate; members of a project that also has `.razor`, `.cshtml` or `.xaml` files ("Razor/XAML
+  calls are not read"); a record's primary constructor (deconstruction, `with` and patterns are
+  not followed); generated or partial members (`[GeneratedRegex]`, `[LoggerMessage]`,
+  `[JsonSerializable]` and other source-generated halves). A class built by the
+  dependency-injection container with no caller reads as DI-constructed.
+- **Entry points:** controller actions, with their route (`GET /Users/{userId}`: class and
+  action `[Route]`s, `[Http*]` templates, `[controller]`/`[action]` filled in), minimal-API
+  handlers (`app.MapGet("/r", Handler)`, with a `MapGroup` prefix in the same method), gRPC
+  service overrides, hosted services (`BackgroundService.ExecuteAsync`, `IHostedService`
+  start and stop), `static Main`, and a project's top-level statements as its start. A
+  MediatR `Handle` ends unknown: dispatch through `Send`/`Publish` is not followed yet.
+- **Not followed:** reflection, `dynamic`, objects the dependency-injection container builds
+  and calls, MediatR `Send`/`Publish`, and calls from Razor, Blazor or XAML. `.razor`,
+  `.cshtml`, `.xaml`, F# and Visual Basic files are not analysed: they show as changed files
+  with no call graph. `.csproj`,
+  `Directory.*.props`, `global.json` and `appsettings*.json` changes are listed, not read.
+  Generated files (an `<auto-generated>` header, Entity Framework migrations and model
+  snapshots) are listed as generated.
+- **Measured** in the editor on 10 merged pull requests of an open-source .NET media server
+  (167 changed members), against Roslyn's own resolution at each head: every changed member
+  found with no extras, every header change classified, 214 direct callers listed with none
+  wrong, every call through an interface labelled as one (99 of 99), no change shown as fine
+  while a caller was not updated, and every caller Roslyn resolves that Impact Tree does not
+  list sits on an answer marked incomplete (recall 99.5%).
+- **Without the language server** (the no-checkout PR preview, the CLI, and the editor without
+  the C# extension): changed, added and deleted members and their signature kinds are read from
+  the text with the same keys as in the editor (every member Roslyn's parser finds, on two
+  open-source code bases). Callers come from a **syntax index**: the PR's own C# files and
+  changed tests in the preview, every C# file of the repository in the CLI (at most 3000
+  files / 64 MiB, then the changed projects and the files that mention a changed name) and
+  in the editor (at most 8000 files / 96 MiB, built in a worker). A call is matched through
+  `using` directives (global and SDK implicit ones included), namespaces, `this`/`base` and
+  inherited members, static `T.M(`, constructors (`new T(`, target-typed `new(`,
+  `: this(`/`: base(`), extension methods by their `this` type and namespace, and receivers
+  whose type is written: parameters, fields, properties, locals (`var x = new T(…)`, casts,
+  patterns), and a method's declared return type. Calls through interfaces and overrides it
+  sees are listed and labelled as in the editor. Overloads are matched by the number of
+  arguments; when several match, each is listed and the answer says so. Every answer stays
+  incomplete and says why ("syntax only"), never "no callers". Not resolved: extension
+  methods on types outside the indexed files, untyped lambda parameters, `var x = f()`,
+  generic type parameters and `dynamic`. Checked against Roslyn's resolution on the same two
+  code bases: no wrong direct caller, every labelled row a call that may reach the method,
+  and 82.9% of Roslyn's callers found.
 
 ## Review workflow
 
@@ -538,10 +619,10 @@ repo they were captured against, so they are gitignored. Regenerate locally with
 
 ## Limitations
 
-1. **TypeScript, JavaScript, Go, Python and Java only.** Go, Python and Java are analysed
-   in the editor, with its language server for each; previews and the CLI read them from
-   their text, with callers from syntax only. Throw analysis is TypeScript, JavaScript,
-   Python (`raise`) and Java (`throws`, `throw new`). See
+1. **TypeScript, JavaScript, Go, Python, Java and C# only.** Go, Python, Java and C# are
+   analysed in the editor, with its language server for each; previews and the CLI read them
+   from their text, with callers from syntax only. Throw analysis is TypeScript, JavaScript,
+   Python (`raise`), Java (`throws`, `throw new`) and C# (`throw new`). See
    [Languages](#languages).
 2. **Cross-service edges do not exist statically.** HTTP, queue and workflow boundaries
    cannot be resolved, and shared type names are not call edges.
