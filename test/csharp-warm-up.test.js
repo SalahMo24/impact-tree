@@ -299,3 +299,51 @@ test('F2: a warm-up answered during the project load is undone when the load end
   assert.equal(settled[0][1], 60000, 'the 60 s cold deadline');
   assert.deepEqual(order, ['one', 'two']);
 });
+
+test('F2 (review S2): a warm-up whose caller query was sent during the load and answers after the load ended does not make the server warm', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'csharp-warm-held-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'T.cs');
+  fs.writeFileSync(file, CSHARP_SOURCE);
+  const clock = createFakeClock();
+  /** @type {Array<(v: unknown) => void>} */
+  const held = [];
+  let holdCalls = true;
+  const vscode = {
+    Uri: vscodeStub.Uri,
+    Position: class { constructor(line, character) { Object.assign(this, { line, character }); } },
+    commands: { executeCommand: async (name) => {
+      if (name === 'vscode.prepareCallHierarchy') return [{}];
+      if (name === 'vscode.provideIncomingCalls' && holdCalls) return new Promise((resolve) => held.push(resolve));
+      return [];
+    } },
+  };
+  const services = createVscodeServices({ vscode, repoRoot: dir, clock });
+  const doc = { file, side: 'head' };
+  let endLoad;
+  const provider = createCsharpProvider({ load: () => new Promise((resolve) => { endLoad = resolve; }), clock });
+  const ctx = { repo: dir, files: [], baseTexts: new Map(), headTexts: new Map(), changedRanges: {}, deletions: {}, warnings: [], unanalysable: new Map(), notAnalysedFiles: new Map(), report: () => {}, hooks: { services, makeResolver: () => ({}) }, unit: { component: 'pull request', projectRoot: '' }, syntacticSources: [] };
+
+  const preparing = provider.prepare(ctx);
+  await flush();
+  const warming = services.warmUp(doc, WARM_AT, { timeoutMs: 15000 });
+  for (let i = 0; i < 50 && !held.length; i++) await flush();
+  assert.equal(held.length, 1, 'the warm-up\'s caller query is in flight');
+  // An ordinary caller query in flight across the load's end, too.
+  const query = services.callerQuery((scope) => scope.incomingCalls({}));
+  for (let i = 0; i < 50 && held.length < 2; i++) await flush();
+  endLoad({ ok: true });
+  await preparing;
+  assert.equal(services.isWarm(), false);
+  holdCalls = false;
+  for (const release of held) release([]);
+  await query;
+  for (let i = 0; i < 20; i++) await flush();
+  assert.equal(services.isWarm(), false, 'answers sent before the load ended prove nothing');
+  // The warm-up asks again within its budget, after the load: that answer counts.
+  let warmed = null;
+  warming.then((v) => { warmed = v; });
+  for (let i = 0; i < 40 && warmed === null; i++) { await clock.advance(500); await flush(); }
+  assert.equal(warmed, true);
+  assert.equal(services.isWarm(), true);
+});

@@ -50,7 +50,8 @@ const { realClock } = require('../engine/clock');
  *   list, which needs only one parsed file. Until then empty answers are retried, since a
  *   server that is not up answers nothing.
  * - `expectReload()`: the server is about to reload its projects (a checkout moved the
- *   worktree under it): treat it as cold again.
+ *   worktree under it), or a load just ended (C#): treat it as cold again. A warm-up or
+ *   caller query sent before the call and answered after it does not make it warm again.
  * - `beginAnalysis()`: a new analysis starts. Cold queries still queued from the previous
  *   one ask nothing and reject, and the new analysis gets the whole cold budget.
  */
@@ -273,6 +274,11 @@ function createVscodeServices({
   // no project load.
   let serverWarm = false;
   let callersReady = false;
+  // Bumped by `expectReload()` (review S2): a request sent before a reload began must not set
+  // `serverWarm`/`callersReady` when it answers after it, or a warm-up answered by a server
+  // still loading would mark the loaded server warm again. Each setter compares the value it
+  // captured before sending.
+  let loadGeneration = 0;
   /** @type {Set<string>} */
   const symbolsAnsweredFor = new Set();
   if (scratchDir) {
@@ -499,6 +505,7 @@ function createVscodeServices({
    */
   async function incomingCallsWithin(item, timeoutMs) {
     const release = isObject(item) ? slotOfItem.get(item) : undefined;
+    const generation = loadGeneration;
     let calls;
     try {
       calls = await withDeadline(() => requestProvider('vscode.provideIncomingCalls', [item], release), timeoutMs, 'vscode.provideIncomingCalls', clock);
@@ -506,7 +513,7 @@ function createVscodeServices({
     // Refused before it was sent (the request cap) or timed out first: the item is done.
     finally { if (release) release(); }
     if (!Array.isArray(calls)) return null;
-    callersReady = true;
+    if (generation === loadGeneration) callersReady = true;
     return toCallerRows(calls);
   }
 
@@ -783,16 +790,22 @@ function createVscodeServices({
       const p = offsetToPosition(doc.file, pos);
       if (!p) return false;
       const at = { uri: vscode.Uri.file(doc.file), position: new vscode.Position(p.line, p.character) };
+      const generation = loadGeneration;
       try {
         const items = await prepareItems(at, left(), 'language-server warm-up');
         if (Array.isArray(items) && items.length && left() > 0) {
-          serverWarm = true;
+          if (generation === loadGeneration) serverWarm = true;
           const sent = () => releaseItems(items);
           try { await withDeadline(() => requestProvider('vscode.provideIncomingCalls', [items[0]], sent), left(), 'language-server warm-up', clock); }
           finally { sent(); }
-          callersReady = true;
-          trace(`language server warm after ${clock.now() - started}ms`);
-          return true;
+          // A reload began while this was asked (review S2): the answer proves nothing about
+          // the reloaded projects; warm again within what is left.
+          if (generation === loadGeneration) {
+            callersReady = true;
+            trace(`language server warm after ${clock.now() - started}ms`);
+            return true;
+          }
+          trace('language-server warm-up: answered from before a reload; asking again');
         }
         if (Array.isArray(items)) releaseItems(items);
       } catch { /* server still starting */ }
@@ -810,6 +823,7 @@ function createVscodeServices({
     isWarm: () => callersReady,
     isServerWarm: () => serverWarm,
     expectReload() {
+      loadGeneration++;
       serverWarm = false;
       callersReady = false;
       coldSpentMs = 0;
