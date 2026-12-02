@@ -182,3 +182,17 @@ test('facts: the calls a changed function gained and lost, by name; none listed 
   assert.deepEqual(members.find((m) => m.id === 'src/router.ts#10').calls, { added: ['retry'], removed: ['audit'] });
   assert.equal(members.find((m) => m.id === 'src/x.ts#5').calls, undefined, 'no diff for that file');
 });
+
+test('facts (C7 F1, review S1): a failed caller search is `searchFailed` only when true and no retry is pending; while one is, `retryPending`', () => {
+  const member = (/** @type {object} */ patch) => {
+    const input = fixture();
+    Object.assign(input.result.allChanged[1], patch);
+    return buildCardFacts(input, REVIEW).facts.cards[0].members.find((/** @type {any} */ m) => m.id === 'src/x.ts#5').callers;
+  };
+  const plain = member({});
+  assert.equal('searchFailed' in plain, false);
+  assert.equal('retryPending' in plain, false);
+  assert.equal(member({ callersSearchFailed: true }).searchFailed, true);
+  const pending = member({ callersSearchFailed: true, callerRetryPending: true });
+  assert.deepEqual([pending.searchFailed, pending.retryPending], [undefined, true]);
+});

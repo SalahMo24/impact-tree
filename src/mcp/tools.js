@@ -23,6 +23,7 @@ const {
   BEHAVIOUR_KINDS, MAX_WHAT_CHARS, MAX_ATTENTION,
 } = require('../engine/agent-results');
 const { makeEnv, impactOf, seamsOf, nameOf, hunkFor, callsFor } = require('../engine/card-env');
+const { callerSearchFailedNow } = require('../engine/caller-contract');
 
 // Lines one get_source call returns at most. Unit: lines.
 const MAX_SOURCE_LINES = 400;
@@ -220,6 +221,8 @@ function getChange(env, id) {
     tests: { state: c.testState, found: c.tests || [], incompleteReason: c.testReachIncompleteReason || null },
     impactPaths: env.paths[id] || null,
     complete: c.callersComplete === true, reasons: c.callersComplete ? [] : [c.callersIncompleteReason || 'callers may be missing'],
+    ...(callerSearchFailedNow(c) ? { searchFailed: true } : {}),
+    ...(c.callersSearchFailed === true && c.callerRetryPending === true ? { retryPending: true } : {}),
   });
 }
 

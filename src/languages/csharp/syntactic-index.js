@@ -2565,6 +2565,26 @@ function createCsharpSyntacticIndex(sources, {
 }
 
 /**
+ * The spans of `text` inside any `#if` … `#endif` (the active branch too, from the `#if`
+ * line to its `#endif` line): code there is compiled or not by the configuration (`DEBUG`,
+ * a target framework), which the index does not know (review S4). A `#` line in a
+ * multi-line string counts as a directive here: a span too many, never one too few. Pure.
+ * @param {string} text @returns {Array<[number, number]>} outermost spans, in order
+ */
+function conditionalSpans(text) {
+  if (!/#\s*if/.test(text)) return [];
+  /** @type {Array<[number, number]>} */
+  const spans = [];
+  let depth = 0;
+  let start = 0;
+  for (const m of text.matchAll(/^[ \t]*#[ \t]*(if|endif)\b[^\n]*/gm)) {
+    if (m[1] === 'if') { if (depth++ === 0) start = /** @type {number} */ (m.index); } else if (depth > 0 && --depth === 0) spans.push([start, /** @type {number} */ (m.index) + m[0].length]);
+  }
+  if (depth > 0) spans.push([start, text.length]);
+  return spans;
+}
+
+/**
  * The SDK implicit usings a project file enables: none unless `<ImplicitUsings>enable</…>`
  * (or `true`); the web SDK's list for `Microsoft.NET.Sdk.Web`.
  * @param {string} csproj @returns {string[]}
@@ -2574,4 +2594,4 @@ function implicitUsingsOf(csproj) {
   return /Sdk="Microsoft\.NET\.Sdk\.Web"/i.test(csproj) ? WEB_IMPLICIT_USINGS : IMPLICIT_USINGS;
 }
 
-module.exports = { createCsharpSyntacticIndex, implicitUsingsOf, IMPLICIT_USINGS, WEB_IMPLICIT_USINGS, MAX_FILE_BYTES, MAX_CHAIN_DEPTH, MAX_HIERARCHY };
+module.exports = { createCsharpSyntacticIndex, conditionalSpans, implicitUsingsOf, IMPLICIT_USINGS, WEB_IMPLICIT_USINGS, MAX_FILE_BYTES, MAX_CHAIN_DEPTH, MAX_HIERARCHY };

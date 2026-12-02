@@ -46,7 +46,10 @@
 //   an interface or a base property: incomplete.
 // - An empty answer for a method whose callers may come through dispatch is incomplete
 //   (EMPTY_ANSWER_REASON): VS Code's `provideIncomingCalls` returns `[]` when the provider
-//   fails, so a failed query can reach the editor as "no callers" (Java's J6 guard).
+//   fails, so a failed query can reach the editor as "no callers" (Java's J6 guard). It is
+//   flagged as a possibly failed search (`emptyMayHideFailure`, counted as needing attention)
+//   only when the syntax index sees a direct call, or a call through an interface member
+//   that was asked (review M1): a framework-called override or action stays "unknown".
 // - No call-hierarchy item at a member the outline lists: the file is not in a loaded project
 //   (C0b: such a file is answered from Roslyn's misc-files project, partially) or the server
 //   failed; `explainIncomplete` says so (not retryable).
@@ -219,7 +222,9 @@ function createCsharpEditorExtras({
   // `transient`: a reason comes from a missing or failed index, or from an index older than
   // the text (S8: such an answer is not kept by the resolver, so it is asked again); the
   // index's own dispatch reasons (an interface, a base, a generic interface) are lasting.
-  /** @type {Map<string, Promise<{ targets: import('../types').CallerTarget[], reasons: string[], rows: CallerRow[], transient?: boolean }>>} */
+  // `index`: the index the lookup was made in, for checks of the same query (review M1);
+  // absent when there was none.
+  /** @type {Map<string, Promise<{ targets: import('../types').CallerTarget[], reasons: string[], rows: CallerRow[], transient?: boolean, index?: any }>>} */
   const dispatches = new Map();
   /** @param {string} file @param {number} pos */
   const dispatchOf = (file, pos) => {
@@ -245,7 +250,7 @@ function createCsharpEditorExtras({
           trace(`csharp: dispatch lookup failed at ${relOf(file)}@${pos}: ${message}`);
           return { targets: [], reasons: [`${LOOKUP_FAILED_REASON}: ${message}`], rows: none, transient: true };
         }
-        if (!found) return { targets: [], reasons: [NOT_INDEXED_REASON], rows: none, transient: true };
+        if (!found) return { targets: [], reasons: [NOT_INDEXED_REASON], rows: none, transient: true, index: idx };
         // A target is asked only where the file's current text has that member (M3): an
         // index older than the text would send Roslyn into another member.
         /** @type {import('../types').CallerTarget[]} */
@@ -284,7 +289,7 @@ function createCsharpEditorExtras({
           reasons.push(`${unread} caller(s) through a generic interface are in files that cannot be read now and are not listed`);
           transient = true;
         }
-        return { targets, reasons, rows, transient };
+        return { targets, reasons, rows, transient, index: idx };
       })().catch((e) => ({ targets: [], reasons: [`${LOOKUP_FAILED_REASON}: ${e && /** @type {any} */ (e).message}`], rows: [], transient: true }));
       dispatches.set(id, d);
       // A failed or stale answer is one query's (M1): its `callerTargets` and `moreCallers`
@@ -391,7 +396,7 @@ function createCsharpEditorExtras({
         // `lasting` (S8): the reason holds for the analysis (the member's kind, its dispatch,
         // a value use), so the resolver keeps the answer; a server reload or a missing,
         // failed or stale index is not lasting, and the query is asked again.
-        async moreCallers() {
+        async moreCallers({ withTests = true } = {}) {
           if (notComputed) return { callers: [], incompleteReason: notComputed, lasting: true };
           if (primary && m) return primaryConstructorCallers(file, pos, m);
           // Asked after the query answered: a reload that began before it may have cut it short.
@@ -413,7 +418,14 @@ function createCsharpEditorExtras({
           // An explicit implementation is never complete: its calls are its interface's.
           if (explicit && !reasons.length) reasons.push(NOT_INDEXED_REASON);
           if (!reasons.length) return { callers: d.rows, incompleteReason: null };
-          return { callers: d.rows, incompleteReason: reasons.join('; '), ...(d.transient || emptyGuard ? {} : { lasting: true }) };
+          // `emptyMayHideFailure` (C7 F1, review M1): the guard as a flag, so the engine need not
+          // read the reason, set only when the emptiness is suspect: the syntax index sees a
+          // call Roslyn should have listed. An override, a controller action or a framework
+          // callback with no call in the repository, test-only callers with tests off and
+          // method-group uses stay a quiet "callers unknown".
+          const suspect = emptyGuard && !d.rows.length && !!d.index && await indexSeesCalls(d.index, file, pos, /** @type {any} */ (m), d.targets.length > 0, withTests);
+          return { callers: d.rows, incompleteReason: reasons.join('; '),
+            ...(d.transient || emptyGuard ? {} : { lasting: true }), ...(suspect ? { emptyMayHideFailure: true } : {}) };
         },
       };
     },
@@ -422,6 +434,38 @@ function createCsharpEditorExtras({
     unseenUsers: async () => null,
     clear() { outlines.clear(); membersByFile.clear(); dispatches.clear(); transientIds.clear(); recheckSessionIndexes(); },
   };
+
+  /**
+   * Whether the syntax index lists a call Roslyn's empty answer should have held (review M1):
+   * a direct call, or — when an interface member was asked too (`askedInterface`) — a call
+   * through an interface; never a call through a base method (Roslyn's override query does
+   * not list those), a method-group use (the index leaves them out), or, without `withTests`,
+   * a call from a test file, or a call inside an `#if`/`#elif`/`#else` region (the server's
+   * configuration may compile it out: its empty answer is then right; review FP2). A failed
+   * lookup is no evidence: false. Residual: a call the index cannot tell between same-arity
+   * overloads counts for each of them.
+   * @param {any} idx The query's dispatch index. @param {string} file @param {number} pos
+   * @param {{ name: string, className: string|null }} m @param {boolean} askedInterface @param {boolean} withTests
+   * @returns {Promise<boolean>}
+   */
+  async function indexSeesCalls(idx, file, pos, m, askedInterface, withTests) {
+    try {
+      const answer = await idx.callersOfWithStatus({ file, pos, name: m.name, className: m.className });
+      const { isTestFile } = require('../../engine/diff');
+      const { conditionalSpans } = require('./syntactic-index');
+      /** @param {import('../types').SyntacticCaller} c A call site of `c` outside every `#if` region of its file. */
+      const unconditional = (c) => {
+        const text = readText(c.file);
+        const spans = typeof text === 'string' ? conditionalSpans(text) : [];
+        return c.callSites.some((s) => !spans.some(([a, b]) => s.start >= a && s.start < b));
+      };
+      return answer.callers.some((/** @type {import('../types').SyntacticCaller} */ c) =>
+        (!c.via || (c.via === 'interface' && askedInterface)) && (withTests || !repoRoot || !isTestFile(repoRoot, c.file)) && unconditional(c));
+    } catch (e) {
+      trace(`csharp: index callers for the empty-answer check failed at ${relOf(file)}@${pos}: ${e && /** @type {any} */ (e).message}`);
+      return false;
+    }
+  }
 
   /**
    * A primary constructor's callers from the syntax index, always incomplete.

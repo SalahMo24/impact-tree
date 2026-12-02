@@ -89,13 +89,13 @@ one establishes and where its evidence ends.
 
 - **Icon** — file type, from your icon theme; on a change row its colour is the state:
   **red** = Callers not updated (a signature or throw change; review these first) ·
-  **amber** = Check by hand (callers unknown, a deleted symbol, or a caller changed but
-  not on the call line) · **no colour** = Fine (callers updated, a body-only change, or
+  **amber** = Check by hand (callers unknown, a caller search that failed, a deleted symbol, or a
+  caller changed but not on the call line) · **no colour** = Fine (callers updated, a body-only change, or
   nothing calls it) · beaker = a test that reaches this code · reopened-issue = a cycle,
   already shown higher up
 - **Badge** — git status against the **review base** (not `HEAD`, so it stays correct on a PR)
 - **Words** — the exact state next to the name: `2 of 3 callers not updated`, `callers unknown`,
-  `all callers updated`, `called from 3 places`, `no callers`, `deleted`; on a caller,
+  `caller search failed`, `all callers updated`, `called from 3 places`, `no callers`, `deleted`; on a caller,
   `call updated`, `changed, but not at the call` or `not changed`
 - **Hover** — signatures before/after, added `throw`s, and the callers not updated, by name
 

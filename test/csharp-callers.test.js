@@ -134,6 +134,104 @@ test('an empty answer for an implementing method is incomplete (the empty-answer
   const answer = await resolver.incomingWithStatus(LIB_FILE, IMPL_M);
   assert.equal(answer.complete, false);
   assert.ok(String(answer.reason).includes(EMPTY_ANSWER_REASON));
+  // C7 F1: the guard is a flag on the answer and on the CallerState, so the engine counts
+  // the search as failed without reading the reason.
+  assert.equal(answer.emptyMayHideFailure, true);
+  const cs = await resolver.callerState(LIB_FILE, IMPL_M);
+  assert.deepEqual([cs.state, cs.callers.length, cs.emptyMayHideFailure], ['unknown', 0, true]);
+  assert.equal(require('../src/engine/caller-contract').searchFailedWithoutCallers(cs), true);
+});
+
+test('F1: an implementing method with callers is incomplete through its interface, without the empty-answer flag', async () => {
+  const answers = new Map([[`${LIB_FILE}#${IMPL_M}`, [row(LIB_FILE, 'Impl.Use()', USE, [site(LIB, '{ M(1); }', 'M')])]], [`${LIB_FILE}#${IFOO_M}`, []]]);
+  const answer = await resolverWith(answers).resolver.incomingWithStatus(LIB_FILE, IMPL_M);
+  assert.equal(answer.complete, false);
+  assert.equal(answer.emptyMayHideFailure, undefined);
+});
+
+test('F1 (review M1): a healthy empty answer is not a failed search: an override, a controller action, test-only callers with tests off, a method-group use; a suspect one is', async () => {
+  const WEB = `namespace Web;
+public class HomeController : ControllerBase { public int Index() => 1; }
+public class Db : DbContext { protected override void OnModelCreating(object b) { } }
+public interface IJob { void Run(); }
+public class Job : IJob { public void Run() { } }
+public class Svc : IJob { public void Run() { } public void Reg() { Map(Run); } static void Map(System.Action a) { } }
+public class Calc : IJob { public void Run() { } public void Twice() { Run(); } }
+`;
+  const TESTS = `namespace Web.Tests;
+public class JobTests { public void T() { new Web.Job().Run(); } }
+`;
+  const files = { 'Web/Home.cs': WEB, 'Web.Tests/JobTests.cs': TESTS };
+  const webFile = abs('Web/Home.cs');
+  const testFile = abs('Web.Tests/JobTests.cs');
+  const text = (/** @type {string} */ f) => /** @type {Record<string, string>} */ (files)[path.relative(ROOT, f)] ?? null;
+  const ix = createCsharpSyntacticIndex(Object.entries(files).map(([p, t]) => ({ path: p, text: t })), { root: ROOT, scope: 'test' });
+  const pos = (/** @type {string} */ name, /** @type {string} */ type) => {
+    /** @type {number|null} */
+    let found = null;
+    const walk = (/** @type {any[]} */ list) => { for (const s of list) { if (s.csharp && s.csharp.member === 'method' && s.csharp.decl && s.csharp.decl.name === name && s.csharp.typeName === type) found = s.selectionRange.start; if (s.children) walk(s.children); } };
+    walk(/** @type {any[]} */ (csharpOutline(WEB, { fileName: 'Home.cs' })));
+    assert.ok(found != null, `${type}.${name}`);
+    return /** @type {number} */ (found);
+  };
+  const [index, onModel, jobRun, svcRun, reg, calcRun, ijobRun] = [pos('Index', 'HomeController'), pos('OnModelCreating', 'Db'), pos('Run', 'Job'), pos('Run', 'Svc'), pos('Reg', 'Svc'), pos('Run', 'Calc'), pos('Run', 'IJob')];
+  const answers = new Map([
+    [`${webFile}#${index}`, []], [`${webFile}#${onModel}`, []], [`${webFile}#${ijobRun}`, []],
+    [`${webFile}#${jobRun}`, [{ ...row(testFile, 'JobTests.T()', at(TESTS, 'T()'), [site(TESTS, '.Run()', 'Run')]), test: true }]],
+    [`${webFile}#${svcRun}`, [row(webFile, 'Svc.Reg()', reg, [site(WEB, 'Map(Run)', 'Run')])]],
+    // Suspect: Roslyn lists nothing, while `Calc.Twice` calls `Run()` directly.
+    [`${webFile}#${calcRun}`, []],
+  ]);
+  const resolver = createHierarchyResolver(/** @type {any} */ (fakeServices(answers)), {
+    extras: createCsharpEditorExtras({ readText: text, repoRoot: ROOT, indexOf: async () => ix }),
+  });
+  const ask = async (/** @type {number} */ p) => resolver.incomingWithStatus(webFile, p, false);
+  for (const [what, p] of /** @type {Array<[string, number]>} */ ([['controller action (outside base)', index], ['override', onModel], ['test-only callers, tests off', jobRun], ['method-group use only', svcRun]])) {
+    const answer = await ask(p);
+    assert.deepEqual([answer.callers.length, answer.complete], [0, false], what);
+    assert.ok(String(answer.reason).includes(EMPTY_ANSWER_REASON), `${what}: still not lasting, asked again`);
+    assert.equal(answer.emptyMayHideFailure, undefined, `${what}: not a failed search (stays "callers unknown")`);
+  }
+  assert.ok(String((await ask(svcRun)).reason).includes(VALUE_USE_REASON));
+  const suspect = await ask(calcRun);
+  assert.deepEqual([suspect.callers.length, suspect.emptyMayHideFailure], [0, true], 'the index sees a direct call: suspect');
+  // With tests on, the test file's call is evidence too.
+  const jobWithTests = await createHierarchyResolver(/** @type {any} */ (fakeServices(new Map([[`${webFile}#${jobRun}`, []], [`${webFile}#${ijobRun}`, []]]))), {
+    extras: createCsharpEditorExtras({ readText: text, repoRoot: ROOT, indexOf: async () => ix }),
+  }).incomingWithStatus(webFile, jobRun, true);
+  assert.equal(jobWithTests.emptyMayHideFailure, true);
+});
+
+test('review FP2: an empty answer whose only calls are under #if, #elif or #else is not a failed search', async () => {
+  const SRC = `namespace Net;
+public interface IClient { void Send(); }
+public class Client : IClient { public void Send() { } public void Flush() { } }
+public class Use
+{
+    public void Run(IClient c, Client d)
+    {
+#if DEBUG
+        System.Console.WriteLine();
+#else
+        c.Send();
+        d.Flush();
+#endif
+    }
+}
+`;
+  const file = abs('Net/Client.cs');
+  const text = (/** @type {string} */ f) => (f === file ? SRC : null);
+  const ix = createCsharpSyntacticIndex([{ path: 'Net/Client.cs', text: SRC }], { root: ROOT, scope: 'test' });
+  const [send, flush, isend] = [at(SRC, 'Send() { }'), at(SRC, 'Flush()'), at(SRC, 'Send(); }')];
+  const answers = new Map([[`${file}#${send}`, []], [`${file}#${flush}`, []], [`${file}#${isend}`, []]]);
+  const resolver = createHierarchyResolver(/** @type {any} */ (fakeServices(answers)), {
+    extras: createCsharpEditorExtras({ readText: text, repoRoot: ROOT, indexOf: async () => ix }),
+  });
+  for (const [what, p] of /** @type {Array<[string, number]>} */ ([['through the interface, in #else', send], ['direct, in #else', flush]])) {
+    const answer = await resolver.incomingWithStatus(file, p, false);
+    assert.equal(answer.callers.length, 0, what);
+    assert.equal(answer.emptyMayHideFailure, undefined, `${what}: Roslyn's configuration may compile it out`);
+  }
 });
 
 test('a plain method with callers is complete; without the index, an instance method is incomplete', async () => {

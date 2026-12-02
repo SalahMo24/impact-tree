@@ -99,6 +99,8 @@ for (const f of result.findings) {
     console.log(`      ? callers ${f.callersIncompleteReason}`);
   } else if (f.callerState === 'unknown' && isSyntaxOnlyReason(f.callersIncompleteReason)) {
     console.log(`      ? no caller found within the scope searched, and ${missingNote(f)}`);
+  } else if (f.callersSearchFailed === true) {
+    console.log(`      ? caller search failed: ${f.callersIncompleteReason || 'no reason given'}`);
   } else if (f.callerState === 'unknown') {
     console.log(`      ? callers unknown (referenced as a value, never called directly)`);
   } else if (f.callerState === 'none') {
