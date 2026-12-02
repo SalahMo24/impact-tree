@@ -348,15 +348,17 @@
  *   Removes callers the server reports wrongly. `kept` replaces the callers, so a kept
  *   caller may be a copy with fewer `callSites` (Go keeps only a caller's calls);
  *   `dropped` counts the callers removed.
- * @property {(() => Promise<{ callers: import('../engine/caller-contract').CallerRow[], incompleteReason: string|null, lasting?: boolean, emptyMayHideFailure?: boolean }>)|null} moreCallers
+ * @property {((options?: { withTests?: boolean }) => Promise<{ callers: import('../engine/caller-contract').CallerRow[], incompleteReason: string|null, lasting?: boolean, emptyMayHideFailure?: boolean }>)|null} moreCallers
  *   Callers the server cannot see; `incompleteReason` when that search failed or the answer
  *   cannot be complete. Never rejects. Null when there is nothing to search, so the answer
  *   needs no wait. `lasting: true`: the reason holds for the whole analysis (C#: calls
  *   through an interface, a property), so the editor's resolver may keep the incomplete
  *   answer until `clear()`; absent or false (a failed or cut-short search), it is asked
  *   again, in a caller retry run too. `emptyMayHideFailure: true` (with `incompleteReason`):
- *   an empty answer here may hide a failed query (C#'s empty-answer guard); the answer
- *   carries it (CallerAnswer), and with no caller the engine counts the search as failed.
+ *   an empty answer here may hide a failed query (C#'s empty-answer guard, set only when
+ *   another source sees a call); the answer carries it (CallerAnswer), and with no caller
+ *   the engine counts the search as failed. `options.withTests` is the query's: false, a
+ *   check may leave test callers out.
  */
 
 /**

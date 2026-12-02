@@ -320,7 +320,8 @@ async function callerTargetsOf(extras, file, pos) {
  *    the list (a kept caller may be a copy with fewer call sites).
  * 4. `moreCallers`, when the language has one and every part was answered: its callers are
  *    added once each (tests left out without `withTests`), and its `incompleteReason` makes
- *    the answer incomplete; its `emptyMayHideFailure` is carried onto that answer.
+ *    the answer incomplete; its `emptyMayHideFailure` is carried onto that answer. It is
+ *    told `withTests`, so a check against another source can leave test callers out as step 3 did.
  * 5. Callers the server listed in documents that cannot be read (`HierarchyQuery.unreadable`,
  *    the main query's and the caller targets'), less those the language says are a
  *    server-side copy of Impact Tree's own base-side copy (`extras.ownCopy`), make the
@@ -427,7 +428,7 @@ async function applyCallerExtras(hierarchy, { extras, query, file, pos, withTest
   let lasting = true;
   let emptyMayHideFailure = false;
   if (query && query.moreCallers) {
-    const more = await query.moreCallers();
+    const more = await query.moreCallers({ withTests });
     if (isStale()) return { stale: true };
     incompleteReason = more.incompleteReason;
     if (incompleteReason && more.lasting !== true) lasting = false;
