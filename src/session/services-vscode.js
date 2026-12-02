@@ -43,6 +43,7 @@ const { realClock } = require('../engine/clock');
  *   isServerWarm: () => boolean,
  *   expectReload: () => void,
  *   beginAnalysis: () => void,
+ *   forgetReferences: () => void,
  * }} VscodeServices
  * - `isWarm()`: a caller query (incoming calls) answered, so the server has the project
  *   loaded and caller queries get the ordinary deadline.
@@ -51,6 +52,7 @@ const { realClock } = require('../engine/clock');
  *   server that is not up answers nothing.
  * - `expectReload()`: the server is about to reload its projects (a checkout moved the
  *   worktree under it): treat it as cold again.
+ * - `forgetReferences()`: drops every kept reference answer (a file changed).
  * - `beginAnalysis()`: a new analysis starts. Cold queries still queued from the previous
  *   one ask nothing and reject, and the new analysis gets the whole cold budget.
  */
@@ -294,6 +296,9 @@ function createVscodeServices({
   // A retry run (session.js, `retry`) does not begin an analysis: its kept answers stand.
   /** @type {Map<string, { asked: Promise<import('../languages/types').ServerLocation[]|null>, warm: boolean, settled: boolean }>} */
   const referencesAsked = new Map();
+  // `expectReload()` calls so far: a reference answer asked before one does not mark the
+  // reloading server as up.
+  let reloads = 0;
   if (scratchDir) {
     sweepBaseCopies(scratchDir, { clock }).then(
       (removed) => { if (removed) trace(`removed ${removed} leftover base-side cop${removed === 1 ? 'y' : 'ies'} from ${scratchDir}`); },
@@ -774,8 +779,10 @@ function createVscodeServices({
       const forget = () => { if (referencesAsked.get(key) === entry) referencesAsked.delete(key); };
       // Kept only when trusted: a list, and non-empty or asked of a server that was up (an
       // empty list from a loading server is retried by its callers). A failure is never kept.
+      const reloadsWhenAsked = reloads;
       asked.then((locations) => {
-        if (Array.isArray(locations) && locations.length) serverWarm = true;
+        // A list asked before a reload says nothing about the reloading server.
+        if (Array.isArray(locations) && locations.length && reloads === reloadsWhenAsked) serverWarm = true;
         if (Array.isArray(locations) && (locations.length || entry.warm)) entry.settled = true;
         else forget();
       }, forget);
@@ -831,7 +838,9 @@ function createVscodeServices({
     warmUp,
     isWarm: () => callersReady,
     isServerWarm: () => serverWarm,
+    forgetReferences() { referencesAsked.clear(); },
     expectReload() {
+      reloads++;
       serverWarm = false;
       callersReady = false;
       coldSpentMs = 0;

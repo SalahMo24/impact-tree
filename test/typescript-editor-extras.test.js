@@ -228,10 +228,17 @@ test('the editor resolver: both scopes share one hierarchy query; only tests cal
   assert.deepEqual([all.complete, all.callers.map((c) => [c.label, c.test])], [true, [['spec', true]]]);
   assert.equal(sent.incoming, 1, 'one incoming-calls request served both scopes');
   assert.equal(sent.references, 1);
-  // A new analysis asks the server again.
+  // The stats count round trips: the shared answer is no second query, duration or empty one.
+  const st = resolver.stats();
+  assert.deepEqual([st.incomingCalls, st.hierarchyShared, st.durations.length, st.resolvedEmpty], [1, 1, 1, 0]);
+  // A new analysis asks the server again, and so does a reload.
   resolver.clear();
-  await resolver.incomingWithStatus(a, NAME, true);
+  await resolver.incomingWithStatus(a, NAME, false);
   assert.equal(sent.incoming, 2);
+  // The hierarchy the production query got is not served after a reload.
+  resolver.expectReload();
+  await resolver.incomingWithStatus(a, NAME, true);
+  assert.equal(sent.incoming, 3, 'answers from before a reload are not served');
 });
 
 // N3: a function a hook returns, from the server's flat reference lists (one location can

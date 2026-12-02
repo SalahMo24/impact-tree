@@ -56,12 +56,6 @@ function createReviewIdentity(ts, repo, { headText, baseText, fileRevision, reco
   // Invalidation: none; the next analysis builds a new identity. Disposal: garbage with
   // the identity.
   const cache = new Map();
-  // Cache: the content token of each whole-file row (`fileRevision`), which reads and
-  // hashes the whole file: the tree asks for a row's id on every render and tick. Owner,
-  // invalidation and disposal as for `cache`; key: repository-relative path. As for a
-  // symbol, an edit after the first read changes the id at the next analysis.
-  /** @type {Map<string, string|null>} */
-  const fileTokens = new Map();
   // An entry keeps ids and hashes, not syntax trees: it lives as long as the review does.
   const read = (file) => {
     if (cache.has(file)) return cache.get(file);
@@ -134,9 +128,7 @@ function createReviewIdentity(ts, repo, { headText, baseText, fileRevision, reco
     // is identified as that row was, so a tick stored under it stays a tick.
     const topLevel = n.type === 'outside' || (n.type === 'file' && Array.isArray(n.ranges));
     if (n.type === 'file' && !topLevel) {
-      if (!n.relPath) return null;
-      if (!fileTokens.has(n.relPath)) fileTokens.set(n.relPath, fileRevision(n.relPath));
-      const token = fileTokens.get(n.relPath);
+      const token = n.relPath ? fileRevision(n.relPath) : null;
       return token == null ? null : `file:${n.relPath}:${token}`;
     }
     const file = n.file || n.absPath || (n.relPath && path.join(repo, n.relPath));
@@ -231,10 +223,28 @@ function localRevisions(repo, result, git) {
   // Cache: git blob ids of the base side, read once for every changed path. Owner,
   // invalidation and disposal as for `lastHead`; the base commit is fixed in the result.
   let blobs = null;
+  // Cache: each whole-file row's head hash, keyed by the file's size and modification time,
+  // since the tree asks for a row's id on every render and tick and a head can be a
+  // multi-megabyte lockfile. Owner, invalidation and disposal as for `lastHead`; key:
+  // repository-relative path. An entry is used only while the file's stat is unchanged,
+  // so an edit unticks the file at once, as without the cache. A file that cannot be
+  // stat'd is read every time.
+  /** @type {Map<string, { size: number, mtimeMs: number, headHash: string }>} */
+  const headHashes = new Map();
+  const headHashOf = (rel) => {
+    let st = null;
+    try { st = fs.statSync(path.join(repo, rel)); } catch { st = null; }
+    const known = headHashes.get(rel);
+    if (st && known && known.size === st.size && known.mtimeMs === st.mtimeMs) return known.headHash;
+    const headHash = hash(readHead(rel));
+    if (st) headHashes.set(rel, { size: st.size, mtimeMs: st.mtimeMs, headHash });
+    else headHashes.delete(rel);
+    return headHash;
+  };
   const fileRevision = (rel) => {
     if (!blobs) blobs = git.blobIds(result.base.sha, Object.keys(inDiff).map(basePathOf));
     const baseBlob = inDiff[rel] === 'added' ? null : blobs.get(basePathOf(rel));
-    return `${hash(readHead(rel))}:${baseBlob || 'absent'}`;
+    return `${headHashOf(rel)}:${baseBlob || 'absent'}`;
   };
   // Recorded by the providers whose symbols come from a language server (Go); a result
   // from before they recorded any has none.
@@ -249,12 +259,16 @@ function localRevisions(repo, result, git) {
 function previewRevisions(result) {
   const texts = result.texts || new Map();
   const listed = new Map((result.otherFiles || []).map((f) => [f.path, f]));
+  /** @type {Map<string, string>} */
+  const tokens = new Map();
   return {
     headText: (rel) => (texts.has(rel) ? texts.get(rel).head : null),
     baseText: (rel) => (texts.has(rel) ? texts.get(rel).base : null),
     fileRevision: (rel) => {
-      if (texts.has(rel)) return `text:${hash(texts.get(rel).head)}:${hash(texts.get(rel).base)}`;
-      return listed.get(rel)?.contentId ?? null;
+      if (!texts.has(rel)) return listed.get(rel)?.contentId ?? null;
+      // A preview's texts never change: each file is hashed once. Owner: these revisions.
+      if (!tokens.has(rel)) tokens.set(rel, `text:${hash(texts.get(rel).head)}:${hash(texts.get(rel).base)}`);
+      return tokens.get(rel);
     },
     // Recorded for the files a language read from its text (Python); TypeScript is parsed.
     recordedSymbols: (rel) => (result.reviewSymbols && result.reviewSymbols.get(rel)) || null,

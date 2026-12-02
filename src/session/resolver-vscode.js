@@ -23,6 +23,14 @@ const { callersFromHierarchy, queryHierarchy, applyCallerExtras } = require('../
 //
 // `clock` (src/engine/clock.js) times the services' deadlines, budgets and retries, the
 // language extras' retry waits, and the durations in the stats.
+/**
+ * Budget: call-hierarchy answers kept for one analysis (`hierarchyAt`). Unit: positions.
+ * Default and only value: 5,000, far above the positions one analysis asks about (its
+ * changed functions and impact-path nodes, at most a few hundred each). Exhausted: further
+ * answers are not kept, so their positions are asked again; nothing is dropped.
+ */
+const MAX_CACHED_HIERARCHIES = 5000;
+
 function createVscodeResolver({
   retries = 4, retryDelayMs = 250, queryTimeoutMs = 5000, coldQueryTimeoutMs = 60000, coldBudgetMs = 120000,
   ts = null, trace = () => {}, filterInherited = true, repoRoot = null, scratchDir = null, clock = realClock,
@@ -62,6 +70,8 @@ function createVscodeResolver({
   // query and its later question with tests (a top's test callers) share one round trip.
   // Owner and lifetime as for `cache`. Key: file#position. Kept: answers that are ready;
   // one that is not is dropped when it settles, so asking again can still succeed.
+  // Bound: MAX_CACHED_HIERARCHIES entries; past it answers are not kept (asked again).
+  // Reset: `clear()`, `expectReload()`; `invalidate(file)` drops the file's positions.
   // A retry run (session.js, `retry`) does not clear: its ready answers stand, as `cache`'s do.
   /** @type {Map<string, { asked: Promise<any>, warm: boolean, settled: boolean }>} */
   const hierarchies = new Map();
@@ -101,13 +111,16 @@ function createVscodeResolver({
     const key = `${file}#${pos}`;
     const warm = services.isWarm();
     const known = hierarchies.get(key);
-    if (known && (known.settled || known.warm === warm)) { stats.hierarchyShared++; return known.asked; }
+    if (known && (known.settled || known.warm === warm)) {
+      stats.hierarchyShared++;
+      return known.asked.then((answer) => ({ answer, shared: true }));
+    }
     const asked = queryHierarchy(services, headDoc(file), pos, options);
     const entry = { asked, warm, settled: false };
-    hierarchies.set(key, entry);
+    if (hierarchies.size < MAX_CACHED_HIERARCHIES || hierarchies.has(key)) hierarchies.set(key, entry);
     const forget = () => { if (hierarchies.get(key) === entry) hierarchies.delete(key); };
     asked.then((a) => { if (a && a.ready) entry.settled = true; else forget(); }, forget);
-    return asked;
+    return asked.then((answer) => ({ answer, shared: false }));
   }
 
   async function warmUp(file, pos, options) {
@@ -143,29 +156,33 @@ function createVscodeResolver({
       }
     }
     const t = clock.now();
-    stats.incomingCalls++;
     // A query the language's extras know the server answers wrongly (a TypeScript
     // command-bus handler) is not asked; its empty answer settles as unknown.
     const isHandler = !!(extras && extras.isSuppressed());
     if (isHandler) stats.cqrsSuppressed++;
     const retryRejected = languageExtras?.retryRejected ?? null;
     const gate = languageExtras?.queryGate ?? null;
-    const answer = isHandler ? { ready: true, rows: [] } : await hierarchyAt(file, pos, { retryRejected, gate });
+    const { answer, shared } = isHandler ? { answer: { ready: true, rows: [] }, shared: false } : await hierarchyAt(file, pos, { retryRejected, gate });
     if (startedGeneration !== generation) return staleAnswer();
     const { ready } = answer;
-    const dt = clock.now() - t;
-    stats.incomingMs += dt;
-    stats.durations.push(dt);
-    if (!stats.slowest || dt > stats.slowest.ms) stats.slowest = { ms: dt, file, pos };
-    if (dt > 3000) trace(`slow query ${dt}ms  ${file}@${pos}`);
-    if (answer.ready && !answer.rows.length) { stats.resolvedEmpty++; stats.emptyAt.push({ file, pos }); }
+    // The query stats count server round trips: an answer shared from another query at
+    // this position (`hierarchyShared`) is neither a query, a duration nor another empty one.
+    if (!shared) {
+      stats.incomingCalls++;
+      const dt = clock.now() - t;
+      stats.incomingMs += dt;
+      stats.durations.push(dt);
+      if (!stats.slowest || dt > stats.slowest.ms) stats.slowest = { ms: dt, file, pos };
+      if (dt > 3000) trace(`slow query ${dt}ms  ${file}@${pos}`);
+      if (answer.ready && !answer.rows.length) { stats.resolvedEmpty++; stats.emptyAt.push({ file, pos }); }
+    }
     // The language's extras, in the order the harness applies them too (applyCallerExtras):
     // the language's other caller positions (Python: an `__init__`'s class) are asked and
     // merged; an explained failure (Go: a file outside the active build) is not retryable;
     // `filter` drops what the server over-reports; `moreCallers` adds what it cannot see.
     const applied = await applyCallerExtras(answer, {
       extras: languageExtras, query: extras, file, pos, withTests,
-      askAt: (f, p) => hierarchyAt(f, p, { retryRejected, gate }),
+      askAt: (f, p) => hierarchyAt(f, p, { retryRejected, gate }).then((r) => r.answer),
       isStale: () => startedGeneration !== generation,
     });
     if (applied.stale) return staleAnswer();
@@ -224,7 +241,11 @@ function createVscodeResolver({
      * The server is about to reload its projects (the worktree moved under it, as a
      * checkout does): treat it as cold until a caller query answers again.
      */
-    expectReload: () => services.expectReload(),
+    expectReload() {
+      // Answers from before the reload describe the projects the server is about to drop.
+      hierarchies.clear();
+      services.expectReload();
+    },
     /** @returns {Promise<import('../engine/caller-contract').CallerState>} */
     async callerState(file, pos, { isConstructor = false } = {}) {
       return callersFromHierarchy(services, {
@@ -255,6 +276,8 @@ function createVscodeResolver({
     invalidate(file) {
       for (const k of [...cache.keys()]) if (k.includes(file)) cache.delete(k);
       for (const k of [...hierarchies.keys()]) if (k.startsWith(`${file}#`)) hierarchies.delete(k);
+      // A reference list at any position may name the file, so all of them are dropped.
+      services.forgetReferences();
       for (const k of [...queryStates.keys()]) if (k.slice(1).startsWith(`${file}#`)) queryStates.delete(k);
     },
     clear() {
