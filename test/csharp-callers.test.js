@@ -202,6 +202,38 @@ public class JobTests { public void T() { new Web.Job().Run(); } }
   assert.equal(jobWithTests.emptyMayHideFailure, true);
 });
 
+test('review FP2: an empty answer whose only calls are under #if, #elif or #else is not a failed search', async () => {
+  const SRC = `namespace Net;
+public interface IClient { void Send(); }
+public class Client : IClient { public void Send() { } public void Flush() { } }
+public class Use
+{
+    public void Run(IClient c, Client d)
+    {
+#if DEBUG
+        System.Console.WriteLine();
+#else
+        c.Send();
+        d.Flush();
+#endif
+    }
+}
+`;
+  const file = abs('Net/Client.cs');
+  const text = (/** @type {string} */ f) => (f === file ? SRC : null);
+  const ix = createCsharpSyntacticIndex([{ path: 'Net/Client.cs', text: SRC }], { root: ROOT, scope: 'test' });
+  const [send, flush, isend] = [at(SRC, 'Send() { }'), at(SRC, 'Flush()'), at(SRC, 'Send(); }')];
+  const answers = new Map([[`${file}#${send}`, []], [`${file}#${flush}`, []], [`${file}#${isend}`, []]]);
+  const resolver = createHierarchyResolver(/** @type {any} */ (fakeServices(answers)), {
+    extras: createCsharpEditorExtras({ readText: text, repoRoot: ROOT, indexOf: async () => ix }),
+  });
+  for (const [what, p] of /** @type {Array<[string, number]>} */ ([['through the interface, in #else', send], ['direct, in #else', flush]])) {
+    const answer = await resolver.incomingWithStatus(file, p, false);
+    assert.equal(answer.callers.length, 0, what);
+    assert.equal(answer.emptyMayHideFailure, undefined, `${what}: Roslyn's configuration may compile it out`);
+  }
+});
+
 test('a plain method with callers is complete; without the index, an instance method is incomplete', async () => {
   const reg = posOf('Lib/Shapes.cs', 'method', 'Reg', 'Handlers');
   const answers = new Map([[`${LIB_FILE}#${USE}`, [row(PROGRAM_FILE, 'Program.<top-level-statements-entry-point>', 0, [])]]]);

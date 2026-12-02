@@ -440,8 +440,10 @@ function createCsharpEditorExtras({
    * a direct call, or — when an interface member was asked too (`askedInterface`) — a call
    * through an interface; never a call through a base method (Roslyn's override query does
    * not list those), a method-group use (the index leaves them out), or, without `withTests`,
-   * a call from a test file. A failed lookup is no evidence: false. Residual: a call the index
-   * cannot tell between same-arity overloads counts for each of them.
+   * a call from a test file, or a call inside an `#if`/`#elif`/`#else` region (the server's
+   * configuration may compile it out: its empty answer is then right; review FP2). A failed
+   * lookup is no evidence: false. Residual: a call the index cannot tell between same-arity
+   * overloads counts for each of them.
    * @param {any} idx The query's dispatch index. @param {string} file @param {number} pos
    * @param {{ name: string, className: string|null }} m @param {boolean} askedInterface @param {boolean} withTests
    * @returns {Promise<boolean>}
@@ -450,8 +452,15 @@ function createCsharpEditorExtras({
     try {
       const answer = await idx.callersOfWithStatus({ file, pos, name: m.name, className: m.className });
       const { isTestFile } = require('../../engine/diff');
+      const { conditionalSpans } = require('./syntactic-index');
+      /** @param {import('../types').SyntacticCaller} c A call site of `c` outside every `#if` region of its file. */
+      const unconditional = (c) => {
+        const text = readText(c.file);
+        const spans = typeof text === 'string' ? conditionalSpans(text) : [];
+        return c.callSites.some((s) => !spans.some(([a, b]) => s.start >= a && s.start < b));
+      };
       return answer.callers.some((/** @type {import('../types').SyntacticCaller} */ c) =>
-        (!c.via || (c.via === 'interface' && askedInterface)) && (withTests || !repoRoot || !isTestFile(repoRoot, c.file)));
+        (!c.via || (c.via === 'interface' && askedInterface)) && (withTests || !repoRoot || !isTestFile(repoRoot, c.file)) && unconditional(c));
     } catch (e) {
       trace(`csharp: index callers for the empty-answer check failed at ${relOf(file)}@${pos}: ${e && /** @type {any} */ (e).message}`);
       return false;
