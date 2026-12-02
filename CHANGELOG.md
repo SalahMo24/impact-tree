@@ -11,6 +11,21 @@
   a retry that answers clears it. Other unknown answers (a function passed as a value, a
   DI-built class, a property, a syntax-only search, a C# override or controller action with
   no call in the repository) stay as they were.
+- **C# caller searches no longer time out right after the projects load.** The warm-up could
+  be answered while the C# server was still loading its projects, which skipped the patient
+  first queries; the first real queries then ran with the short deadline and failed. Now,
+  when the C# project load ends (the first load, or a reload after a checkout or a project
+  file change), the first caller queries run one at a time with the long deadline again.
+- **C# callers are cross-checked with the syntax index.** When the C# projects fail to load
+  (for example, `dotnet` is not on PATH or the packages are not restored), the C# server
+  still answers from the open file alone, so a method with dozens of callers could read
+  "called from 1 place" as a complete answer. Now the direct callers the syntax index finds
+  in files the server's answer lacks are added, the answer is marked incomplete with the
+  reason, and the review shows one notice that the C# projects may not have loaded, pointing
+  at the C# output; every other C# answer of that review is marked incomplete too. Once per
+  load, Impact Tree also asks the server for one type of another project, and treats a server
+  that does not see it the same way. Calls under `#if`/`#else` and callers in projects outside
+  the loaded solution are not counted as missed. A later search asks the server again.
 
 ## 1.0.6 — 2026-11-17
 

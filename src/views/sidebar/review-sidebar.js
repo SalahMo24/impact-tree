@@ -156,6 +156,12 @@ function createReviewSidebar(vscode, { tree, getHost, emptyRow = () => null }) {
     // A preview says so on the host's row; its limits are in the hover above. Asked of the
     // tree, not read from the notices, which are only known once the host's children are.
     if (typeof tree.isPreview === 'function' && tree.isPreview()) item.description = [item.description, 'preview'].filter(Boolean).join('  ·  ');
+    // Review S7: a notice that puts a language's every answer in doubt (C#'s server missed
+    // callers, or no C# call hierarchy) is named on the row too, not only in its hover. First,
+    // so a narrow sidebar does not cut it off after the mode's own description (seen in the
+    // fix pass's driver run: "committed branch st…").
+    const markers = typeof tree.languageMarkers === 'function' ? tree.languageMarkers() : [];
+    if (markers.length) item.description = [...markers, item.description].filter(Boolean).join('  ·  ');
     // Clicking it still offers the pull request's choices (preview, check out, open on
     // GitHub), so a preview can be followed by a checkout from the same row.
     return item;

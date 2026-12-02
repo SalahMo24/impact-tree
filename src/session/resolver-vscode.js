@@ -275,6 +275,8 @@ function createVscodeResolver({
      */
     beginRetry() {
       targetAnswers.clear();
+      // A language's run-wide evidence (C#: a recorded miss, review FP5) is the retry's own.
+      for (const extras of extrasByLanguage.values()) if (extras.beginRetry) extras.beginRetry();
     },
     clear() {
       generation++;

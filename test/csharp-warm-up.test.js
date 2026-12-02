@@ -11,6 +11,8 @@ const os = require('os');
 const path = require('path');
 const { withEnv, localResult, finding, CSHARP_SOURCE } = require('./extension-env');
 const { createFakeClock } = require('./fake-clock');
+const vscodeStub = require('./vscode-stub');
+const { createVscodeServices } = require('../src/session/services-vscode');
 const { createCsharpProvider, NO_HIERARCHY_NOTE } = require('../src/languages/csharp/provider');
 
 const flush = () => new Promise(setImmediate);
@@ -250,4 +252,165 @@ test('a wait that never reports its end is cleared when the analysis ends', asyn
     assert.ok(!/Waiting for/.test(env.view().message ?? ''), env.view().message);
     assert.ok(windowProgress(env)[0].settled);
   }, { changedSource: 'csharp' });
+});
+
+test('F2: a warm-up answered during the project load is undone when the load ends; the next caller queries run cold', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'csharp-warm-load-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'T.cs');
+  fs.writeFileSync(file, CSHARP_SOURCE);
+  const clock = createFakeClock();
+  let hang = false;
+  const vscode = {
+    Uri: vscodeStub.Uri,
+    Position: class { constructor(line, character) { Object.assign(this, { line, character }); } },
+    commands: { executeCommand: async (name) => {
+      if (hang) return new Promise(() => {});
+      return name === 'vscode.prepareCallHierarchy' ? [{}] : [];
+    } },
+  };
+  const services = createVscodeServices({ vscode, repoRoot: dir, clock });
+  const doc = { file, side: 'head' };
+  let endLoad;
+  const load = () => new Promise((resolve) => { endLoad = resolve; });
+  const provider = createCsharpProvider({ load, clock });
+  const ctx = { repo: dir, files: [], baseTexts: new Map(), headTexts: new Map(), changedRanges: {}, deletions: {}, warnings: [], unanalysable: new Map(), notAnalysedFiles: new Map(), report: () => {}, hooks: { services, makeResolver: () => ({}) }, unit: { component: 'pull request', projectRoot: '' }, syntacticSources: [] };
+
+  const preparing = provider.prepare(ctx);
+  await flush();
+  assert.equal(await services.warmUp(doc, WARM_AT), true, 'Roslyn answers while it is still loading');
+  assert.equal(services.isWarm(), true, 'warm during the load');
+  endLoad({ ok: true });
+  await preparing;
+  assert.equal(services.isWarm(), false, 'the load ended: that answer proved nothing about the loaded projects');
+
+  hang = true;
+  const order = [];
+  const settled = [];
+  const one = services.callerQuery(async (scope) => { order.push('one'); return scope.prepareCallHierarchy(doc, WARM_AT); }).catch((e) => { settled.push(['one', clock.now(), e.message]); });
+  const two = services.callerQuery(async () => { order.push('two'); }).then(() => settled.push(['two', clock.now()]));
+  await flush();
+  assert.deepEqual(order, ['one'], 'cold: one query at a time');
+  await clock.advance(5000);
+  assert.deepEqual(settled, [], 'not the 5 s deadline');
+  await clock.advance(55000);
+  await Promise.all([one, two]);
+  assert.equal(settled[0][0], 'one');
+  assert.equal(settled[0][1], 60000, 'the 60 s cold deadline');
+  assert.deepEqual(order, ['one', 'two']);
+});
+
+test('F2 (review S2): a warm-up whose caller query was sent during the load and answers after the load ended does not make the server warm', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'csharp-warm-held-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'T.cs');
+  fs.writeFileSync(file, CSHARP_SOURCE);
+  const clock = createFakeClock();
+  /** @type {Array<(v: unknown) => void>} */
+  const held = [];
+  let holdCalls = true;
+  const vscode = {
+    Uri: vscodeStub.Uri,
+    Position: class { constructor(line, character) { Object.assign(this, { line, character }); } },
+    commands: { executeCommand: async (name) => {
+      if (name === 'vscode.prepareCallHierarchy') return [{}];
+      if (name === 'vscode.provideIncomingCalls' && holdCalls) return new Promise((resolve) => held.push(resolve));
+      return [];
+    } },
+  };
+  const services = createVscodeServices({ vscode, repoRoot: dir, clock });
+  const doc = { file, side: 'head' };
+  let endLoad;
+  const provider = createCsharpProvider({ load: () => new Promise((resolve) => { endLoad = resolve; }), clock });
+  const ctx = { repo: dir, files: [], baseTexts: new Map(), headTexts: new Map(), changedRanges: {}, deletions: {}, warnings: [], unanalysable: new Map(), notAnalysedFiles: new Map(), report: () => {}, hooks: { services, makeResolver: () => ({}) }, unit: { component: 'pull request', projectRoot: '' }, syntacticSources: [] };
+
+  const preparing = provider.prepare(ctx);
+  await flush();
+  const warming = services.warmUp(doc, WARM_AT, { timeoutMs: 15000 });
+  for (let i = 0; i < 50 && !held.length; i++) await flush();
+  assert.equal(held.length, 1, 'the warm-up\'s caller query is in flight');
+  // An ordinary caller query in flight across the load's end, too.
+  const query = services.callerQuery((scope) => scope.incomingCalls({}));
+  for (let i = 0; i < 50 && held.length < 2; i++) await flush();
+  endLoad({ ok: true });
+  await preparing;
+  assert.equal(services.isWarm(), false);
+  holdCalls = false;
+  for (const release of held) release([]);
+  await query;
+  for (let i = 0; i < 20; i++) await flush();
+  assert.equal(services.isWarm(), false, 'answers sent before the load ended prove nothing');
+  // The warm-up asks again within its budget, after the load: that answer counts.
+  let warmed = null;
+  warming.then((v) => { warmed = v; });
+  for (let i = 0; i < 40 && warmed === null; i++) { await clock.advance(500); await flush(); }
+  assert.equal(warmed, true);
+  assert.equal(services.isWarm(), true);
+});
+
+test('F2 (review S3): a reload that ends with the tracker\'s "loaded" after an analysis trusted the probe resets the warm flags', async (t) => {
+  const { createServerStateTracker, SERVER_STATE_LOADED } = require('../src/languages/csharp/provider');
+  // The tracker tells its listeners on each move into "loaded", not on other states or a repeat.
+  const tracker = createServerStateTracker();
+  let told = 0;
+  tracker.onLoaded(() => { told++; });
+  tracker.note(SERVER_STATE_LOADED);
+  tracker.note(SERVER_STATE_LOADED);
+  tracker.note(2);
+  assert.equal(told, 1);
+  tracker.note(SERVER_STATE_LOADED);
+  assert.equal(told, 2);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'csharp-warm-reload-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'T.cs');
+  fs.writeFileSync(file, CSHARP_SOURCE);
+  const clock = createFakeClock();
+  const vscode = {
+    Uri: vscodeStub.Uri,
+    Position: class { constructor(line, character) { Object.assign(this, { line, character }); } },
+    commands: { executeCommand: async (name) => (name === 'vscode.prepareCallHierarchy' ? [{}] : []) },
+  };
+  const services = createVscodeServices({ vscode, repoRoot: dir, clock });
+  const editorTracker = createServerStateTracker();
+  const provider = createCsharpProvider({ load: async () => ({ ok: true }), serverChanges: () => editorTracker.changes, onServerLoaded: (fn) => editorTracker.onLoaded(fn), clock });
+  const ctx = { repo: dir, files: [], baseTexts: new Map(), headTexts: new Map(), changedRanges: {}, deletions: {}, warnings: [], unanalysable: new Map(), notAnalysedFiles: new Map(), report: () => {}, hooks: { services, makeResolver: () => ({}) }, unit: { component: 'pull request', projectRoot: '' }, syntacticSources: [] };
+  await provider.prepare(ctx);
+  // A checkout: the session resets the services; the next analysis starts before the
+  // tracker counted the reload, so the probe is still trusted and no wait starts.
+  services.expectReload();
+  await provider.prepare({ ...ctx, warnings: [] });
+  assert.equal(await services.warmUp({ file, side: 'head' }, WARM_AT), true, 'warmed while Roslyn reloads');
+  editorTracker.note(2);
+  assert.equal(services.isWarm(), true, 'a non-loaded state does not reset');
+  editorTracker.note(SERVER_STATE_LOADED);
+  assert.equal(services.isWarm(), false, 'the reload ended: the next caller queries run cold');
+});
+
+test('review N1: an item or reference list asked before a reload and answered after it does not mark the server warm', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'csharp-warm-n1-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'T.cs');
+  fs.writeFileSync(file, CSHARP_SOURCE);
+  /** @type {Array<(v: unknown) => void>} */
+  const held = [];
+  const vscode = {
+    Uri: vscodeStub.Uri,
+    Position: class { constructor(line, character) { Object.assign(this, { line, character }); } },
+    commands: { executeCommand: (name) => {
+      if (name === 'vscode.prepareCallHierarchy' || name === 'vscode.executeReferenceProvider') return new Promise((resolve) => held.push(resolve));
+      return Promise.resolve([]);
+    } },
+  };
+  const services = createVscodeServices({ vscode, repoRoot: dir, clock: createFakeClock() });
+  const doc = { file, side: 'head' };
+  const items = services.prepareCallHierarchy(doc, WARM_AT);
+  const refs = services.references(doc, WARM_AT);
+  for (let i = 0; i < 50 && held.length < 2; i++) await flush();
+  assert.equal(held.length, 2);
+  services.expectReload();
+  held[0]([{ name: 'Warm', uri: vscodeStub.Uri.file(file), range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } }, selectionRange: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } }]);
+  held[1]([{ uri: vscodeStub.Uri.file(file), range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } }]);
+  await Promise.allSettled([items, refs]);
+  assert.equal(services.isServerWarm(), false, 'answers to requests sent before the reload prove nothing about the reloaded server');
 });

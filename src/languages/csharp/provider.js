@@ -242,7 +242,7 @@ function indexRepository(ctx, changed) {
     const sources = /** @type {Array<{ path: string, text: string }>} */ ([...changedPaths].map((rel) => ({ path: rel, text: read(rel) })).filter((s) => s.text != null));
     return createCsharpSyntacticIndex(sources, { root: ctx.repo, scope: `the changed files only (the repository's files could not be listed; ${sources.length} C# file(s) indexed)`, partial: true });
   }
-  const { projects, listed, usingsByProject, uiDirs } = repoFiles;
+  const { projects, listed, usingsByProject, uiDirs, solutions, projectRefs } = repoFiles;
   const names = new Set(changed.map((c) => c.simpleName));
   const changedDirs = [...changedPaths].map((rel) => csharpProjectDir(rel, projects));
   const picked = pickRepositoryFiles(listed, read, {
@@ -252,7 +252,7 @@ function indexRepository(ctx, changed) {
     ? `the repository's changed projects and the files that mention a changed name (${picked.sources.length} of ${listed.length} C# file(s) indexed: over the bound of ${REPO_MAX_FILES} files or ${REPO_MAX_BYTES / 1024 / 1024} MiB)`
     : `the repository (${picked.sources.length} C# file(s) indexed)`;
   return createCsharpSyntacticIndex(picked.sources, {
-    root: ctx.repo, scope, notIndexed: picked.notIndexed, partial: picked.bounded, projects, projectUsings: usingsByProject, uiDirs,
+    root: ctx.repo, scope, notIndexed: picked.notIndexed, partial: picked.bounded, projects, projectUsings: usingsByProject, uiDirs, solutions, projectRefs,
   });
 }
 
@@ -274,11 +274,11 @@ function listRepositoryCsharp(repo, git) {
   if (out == null) return null;
   const all = [...new Set(String(out).split('\0').filter(Boolean))];
   const projects = all.filter((rel) => /\.csproj$/i.test(rel));
-  const { usingsByProject, uiDirs } = projectFacts(projects, all, readerOf(repo));
+  const { usingsByProject, uiDirs, solutions, projectRefs } = projectFacts(projects, all, readerOf(repo));
   const listed = all
     .filter((rel) => csharpRules.handles(rel) && !path.posix.dirname(rel).split('/').some((d) => NOT_SOURCE_DIRS.has(d)))
     .flatMap((rel) => { try { return [{ path: rel, size: fs.statSync(path.join(repo, rel)).size }]; } catch { return []; } });
-  return { projects, listed, usingsByProject, uiDirs };
+  return { projects, listed, usingsByProject, uiDirs, solutions, projectRefs };
 }
 
 /**
@@ -297,7 +297,7 @@ function indexRepositoryWithin(repo, git, { maxFiles, maxBytes, label = 'the edi
   const { pickRepositoryFiles } = require('../repository-files');
   const repoFiles = listRepositoryCsharp(repo, git);
   if (!repoFiles) return { index: null, files: 0, bytes: 0, reason: 'git could not list the repository\'s files' };
-  const { projects, listed, usingsByProject, uiDirs } = repoFiles;
+  const { projects, listed, usingsByProject, uiDirs, solutions, projectRefs } = repoFiles;
   const bytes = listed.reduce((n, f) => n + f.size, 0);
   const mib = (/** @type {number} */ n) => `${Math.round((n / 1024 / 1024) * 10) / 10} MiB`;
   if (listed.length > maxFiles || bytes > maxBytes) {
@@ -308,7 +308,7 @@ function indexRepositoryWithin(repo, git, { maxFiles, maxBytes, label = 'the edi
   }
   const picked = pickRepositoryFiles(listed, readerOf(repo), { changedPaths: new Set(), names: new Set(), maxFiles, maxBytes, maxFileBytes: MAX_FILE_BYTES });
   const index = createCsharpSyntacticIndex(picked.sources, {
-    root: repo, scope: `the repository (${picked.sources.length} C# file(s) indexed)`, notIndexed: picked.notIndexed, projects, projectUsings: usingsByProject, uiDirs,
+    root: repo, scope: `the repository (${picked.sources.length} C# file(s) indexed)`, notIndexed: picked.notIndexed, projects, projectUsings: usingsByProject, uiDirs, solutions, projectRefs,
   });
   return { index, files: listed.length, bytes, reason: null };
 }
@@ -350,7 +350,87 @@ function projectFacts(projects, all, read) {
   /** @type {Set<string>} */
   const uiDirs = new Set();
   for (const rel of all) if (UI_FILE.test(rel)) uiDirs.add(csharpProjectDir(rel, projects));
-  return { usings: [...usings], usingsByProject, uiDirs: [...uiDirs] };
+  // Review FP1/FP3: the projects each solution file lists, and each project's references.
+  const known = new Set(projects);
+  /** @type {string[][]} */
+  const solutions = [];
+  for (const rel of all) {
+    if (!SOLUTION_FILE.test(rel)) continue;
+    const listed = solutionProjects(rel, read(rel) || '').filter((p) => known.has(p));
+    if (listed.length) solutions.push([...new Set(listed.map(projectDirOf))]);
+  }
+  /** @type {Record<string, string[]>} */
+  const projectRefs = {};
+  for (const p of projects) {
+    const refs = projectReferences(p, read(p) || '').filter((r) => known.has(r)).map(projectDirOf);
+    if (refs.length) projectRefs[projectDirOf(p)] = [...new Set([...(projectRefs[projectDirOf(p)] || []), ...refs])];
+  }
+  return { usings: [...usings], usingsByProject, uiDirs: [...uiDirs], solutions, projectRefs };
+}
+
+const SOLUTION_FILE = /\.(sln|slnx|slnf)$/i;
+
+/** @param {string} csproj A project file's repository path. @returns {string} Its directory ('' at the root). */
+function projectDirOf(csproj) {
+  const d = path.posix.dirname(csproj);
+  return d === '.' ? '' : d;
+}
+
+/**
+ * A path written in a solution or project file (`\` or `/`, relative to `dir`) as a
+ * repository path; null when it leaves the repository or uses an MSBuild property. Pure.
+ * @param {string} dir @param {string} written
+ */
+function repoPathOf(dir, written) {
+  if (/\$\(/.test(written)) return null;
+  const rel = path.posix.normalize(path.posix.join(dir, written.trim().replace(/\\/g, '/')));
+  return rel.startsWith('../') || rel === '..' || path.posix.isAbsolute(rel) ? null : rel;
+}
+
+/**
+ * The `.csproj` paths a solution file lists, as repository paths: a `.sln`'s `Project(...)`
+ * lines, a `.slnx`'s `<Project Path=…>`, a `.slnf`'s `solution.projects` (relative to its
+ * `solution.path`). Pure.
+ * @param {string} rel The solution file's repository path. @param {string} text
+ * @returns {string[]}
+ */
+function solutionProjects(rel, text) {
+  const dir = projectDirOf(rel);
+  /** @type {string[]} */
+  let written = [];
+  /** @type {string} */
+  let base = dir;
+  if (/\.slnf$/i.test(rel)) {
+    try {
+      const json = JSON.parse(text.replace(/^\uFEFF/, ''));
+      const sln = json && json.solution;
+      written = Array.isArray(sln && sln.projects) ? sln.projects.filter((/** @type {unknown} */ x) => typeof x === 'string') : [];
+      if (sln && typeof sln.path === 'string') base = path.posix.dirname(repoPathOf(dir, sln.path) || rel);
+      if (base === '.') base = '';
+    } catch { return []; }
+  } else if (/\.slnx$/i.test(rel)) {
+    for (const m of text.matchAll(/<Project\b[^>]*\bPath\s*=\s*"([^"]+\.csproj)"/gi)) written.push(m[1]);
+  } else {
+    for (const m of text.matchAll(/^Project\("[^"]*"\)\s*=\s*"[^"]*",\s*"([^"]+\.csproj)"/gim)) written.push(m[1]);
+  }
+  return /** @type {string[]} */ (written.map((w) => repoPathOf(base, w)).filter(Boolean));
+}
+
+/**
+ * The `.csproj` paths a project file's `<ProjectReference Include=…>` items name, as
+ * repository paths. Pure.
+ * @param {string} rel The project file's repository path. @param {string} text
+ * @returns {string[]}
+ */
+function projectReferences(rel, text) {
+  const dir = projectDirOf(rel);
+  /** @type {string[]} */
+  const out = [];
+  for (const m of text.matchAll(/<ProjectReference\b[^>]*\bInclude\s*=\s*"([^"]+)"/gi)) {
+    const p = repoPathOf(dir, m[1]);
+    if (p) out.push(p);
+  }
+  return out;
 }
 
 // How long the editor's probe waits for the C# extension to finish loading the projects, in
@@ -381,17 +461,30 @@ function createServerStateTracker() {
   let subscribed = false;
   /** @type {Array<() => void>} */
   let waiting = [];
+  /** @type {Array<() => void>} told on each move into "loaded" (`onLoaded`); kept for the tracker's life */
+  const loadedListeners = [];
   const tracker = {
     get state() { return state; },
     get changes() { return changes; },
     /** @param {number} s */
     note(s) {
+      const wasLoaded = state === SERVER_STATE_LOADED;
       state = s;
       changes++;
       const wake = waiting;
       waiting = [];
       for (const w of wake) w();
+      if (s === SERVER_STATE_LOADED && !wasLoaded) {
+        for (const l of loadedListeners) { try { l(); } catch { /* a listener's failure is its own */ } }
+      }
     },
+    /**
+     * Calls `listener` each time the server reports "loaded" after any other state (or as
+     * its first state): a load or reload ended. Never unsubscribed (the providers that listen
+     * live as long as the tracker).
+     * @param {() => void} listener
+     */
+    onLoaded(listener) { loadedListeners.push(listener); },
     /** @param {any} exports The C# extension's exports. */
     subscribe(exports) {
       const events = exports && exports.experimental && exports.experimental.languageServerEvents;
@@ -533,10 +626,14 @@ function firstCallable(symbols) {
  * yes is used while no state change came after it; a no is asked again) or the server reports
  * a state change after the deadline passed (a new load). A state change while the load is
  * pending within its deadline never starts another (S1 of the PR 2 fixes review).
- * @param {{ load?: () => Promise<{ ok: true } | { ok: false, reason: string }>, serverChanges?: () => number, deadlineMs?: number, clock?: import('../../engine/clock').Clock }} [options]
+ * `onServerLoaded` (the editor's: the tracker's `onLoaded`) subscribes to each load's end.
+ * @param {{ load?: () => Promise<{ ok: true } | { ok: false, reason: string }>, serverChanges?: () => number, deadlineMs?: number, clock?: import('../../engine/clock').Clock, onServerLoaded?: (fn: () => void) => void }} [options]
  * @returns {import('../types').LanguageProvider}
  */
-function createCsharpProvider({ load = () => editorCsharpLoad(), serverChanges = () => editorServerState.changes, deadlineMs = PROBE_DEADLINE_MS, clock = require('../../engine/clock').realClock } = {}) {
+function createCsharpProvider({
+  load = () => editorCsharpLoad(), serverChanges = () => editorServerState.changes, deadlineMs = PROBE_DEADLINE_MS,
+  clock = require('../../engine/clock').realClock, onServerLoaded = (/** @type {() => void} */ fn) => editorServerState.onLoaded(fn),
+} = {}) {
   // The tracker's count when the probe last answered yes; null: not trusted.
   /** @type {number|null} */
   let readyAt = null;
@@ -552,11 +649,29 @@ function createCsharpProvider({ load = () => editorCsharpLoad(), serverChanges =
    * @type {{ promise: Promise<ProbeAnswer>, deadlineAt: number, settled: ProbeAnswer|null, settledAt: number, timedOutAt: number|null }|null}
    */
   let wait = null;
+  // The editor's services of the latest analysis that reached `prepare` (owner: the session's
+  // resolver; this provider only resets them). When a C# load ends they are told
+  // `expectReload()`: a warm-up that ran during the load was answered by a server still
+  // loading, so it proves nothing about the loaded projects, and the next caller queries run
+  // cold (one at a time, the long deadline). Read when the load ends, not when it started
+  // (review N1: a settings change may have built another resolver meanwhile). The services
+  // are shared by every language, so a C# load ending also puts TypeScript or Go queries
+  // back into the cold phase for a moment (review N2): a small cost, kept for one rule.
+  /** @type {{ expectReload?: () => void }|null} */
+  let lastServices = null;
+  const serverLoaded = () => { if (lastServices && typeof lastServices.expectReload === 'function') lastServices.expectReload(); };
+  // Review S3: a reload that begins after an analysis found the probe still trusted (a
+  // checkout, a .csproj edit) ends with the tracker's "loaded", which no wait of ours follows.
+  onServerLoaded(serverLoaded);
   const startWait = () => {
     const deadlineAt = clock.now() + deadlineMs;
     const promise = Promise.resolve().then(load)
       .catch((e) => /** @type {ProbeAnswer} */ ({ ok: false, reason: `the C# extension's server did not finish loading the projects (${e && /** @type {any} */ (e).message})` }))
-      .then((r) => { w.settled = r; w.settledAt = serverChanges(); return r; });
+      .then((r) => {
+        w.settled = r; w.settledAt = serverChanges();
+        if (r.ok) serverLoaded();
+        return r;
+      });
     /** @type {NonNullable<typeof wait>} */
     const w = { promise, deadlineAt, settled: null, settledAt: 0, timedOutAt: null };
     wait = w;
@@ -601,6 +716,7 @@ function createCsharpProvider({ load = () => editorCsharpLoad(), serverChanges =
    */
   async function prepare(ctx) {
     if (!ctx.hooks.services || !ctx.hooks.makeResolver) return prepareSyntactic(ctx);
+    lastServices = /** @type {any} */ (ctx.hooks.services);
     if (!ready()) {
       readyAt = null;
       const answer = await askProbe(ctx.signal, ctx.report);
@@ -649,8 +765,10 @@ function createCsharpProvider({ load = () => editorCsharpLoad(), serverChanges =
     /** @type {NonNullable<import('../types').LanguageProvider['editorCallers']>} */
     // `serverSteady`: no server state change since the probe said yes (true before any probe:
     // the harness and the tests make the extras without one).
-    editorCallers: ({ trace, repoRoot, csharpIndex }) => require('./editor-extras').createCsharpEditorExtras({
-      trace, repoRoot, serverSteady: () => readyAt === null || readyAt === serverChanges(),
+    // `loadKey`: the load the probe trusted (its count), so the load check (review S6) runs once
+    // per load; null before any probe (the harness, the tests): no check.
+    editorCallers: ({ trace, repoRoot, csharpIndex, services }) => require('./editor-extras').createCsharpEditorExtras({
+      trace, repoRoot, serverSteady: () => readyAt === null || readyAt === serverChanges(), services: services || null, loadKey: () => readyAt,
       ...(csharpIndex !== undefined ? { indexOf: async () => csharpIndex } : {}),
     }),
     // The session's syntax-index workers (./editor-extras.js `sessionIndex`), ended with the session.

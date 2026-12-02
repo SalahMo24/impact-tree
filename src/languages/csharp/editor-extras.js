@@ -53,6 +53,26 @@
 // - No call-hierarchy item at a member the outline lists: the file is not in a loaded project
 //   (C0b: such a file is answered from Roslyn's misc-files project, partially) or the server
 //   failed; `explainIncomplete` says so (not retryable).
+// - A cross-check with the syntax index (C7 F3, owner's C7F-D1): Roslyn answers a file whose
+//   project failed to load (no `dotnet` on PATH for its build host, packages not restored)
+//   from that file alone, so a method with 28 callers read "called from 1 place", complete.
+//   For a method, the index's direct callers (`directCallersOf`: unlabelled, one overload,
+//   not a method group) in files Roslyn's answer has no caller in are added, and the answer
+//   is incomplete (SERVER_MISSED_REASON, not lasting: a later load is asked again) with a
+//   review notice (SERVER_MISSED_NOTICE). C7 measured the index's direct precision at 100%,
+//   so on a loaded solution this adds nothing. No index (past the bound, failed), a failed
+//   lookup or a stale index row: no cross-check for that row or answer, as before. Limits
+//   (fix pass after the F1–F3 review): calls under any `#if`/`#elif`/`#else` are left out
+//   (S4: Roslyn's configuration may compile them out); a caller counts only in a project
+//   Roslyn listed a caller in during the analysis, or the method's own (S5: a project outside
+//   the opened solution is correctly not answered); at most MAX_CROSS_CHECK_ROWS rows, chosen
+//   in the worker from the files Roslyn's answer lacks (S8).
+// - One miss puts every C# answer in doubt (S6): once an answer of the analysis records one,
+//   each later answer is incomplete with the same reason, and the engine re-flags the ones
+//   given before (`languageWide`). A one-shot load check per load (`loadCheckFailed`: one
+//   workspace-symbol request for a type of another project) counts as a miss when the server
+//   does not see that type: it catches a failed load whose changed methods have no caller the
+//   cross-check could compare (an overload, callers only in the open file, none at all).
 // - No query cap: C0b saw 0 errors at 4 and 8 parallel queries.
 // - Callers outside the repository are dropped and traced (not a row of the review).
 
@@ -76,6 +96,18 @@ const PROPERTY_REASON = 'a property or indexer: uses through an interface or a b
 const PRIMARY_CONSTRUCTOR_REASON = 'a primary constructor: the C# language server lists no callers for it; callers from the syntax index';
 const SERVER_CHANGED_REASON = 'the C# language server restarted or reloaded its projects during this analysis: answers given while it loads can be partial';
 const STALE_TARGET_REASON = 'an interface member this method implements is not where the C# syntax index has it (the file changed since the index was built), so calls through it are not listed';
+const SERVER_MISSED_REASON = 'the C# language server missed callers the syntax index found; its projects may not have loaded';
+// Review S6: the one-shot load check found the server blind to another project's type.
+const LOAD_CHECK_REASON = 'the C# language server does not see a type the syntax index has in another project; its projects may not have loaded';
+// The review's notice when any answer carried SERVER_MISSED_REASON or LOAD_CHECK_REASON (the
+// engine adds the count and marks every C# answer of the review incomplete: `languageWide`).
+const SERVER_MISSED_NOTICE = 'C#: the language server misses code the syntax index found (projects that failed to load, or files outside the loaded solution), so every C# answer in this review may be missing callers. '
+  + 'See the C# output for "Error while loading". Usual causes: the .NET SDK (`dotnet`) is not on PATH, or the packages are not restored. Refresh after fixing it';
+// Bound (review S8): the most cross-check rows one answer reads (each may parse its file's
+// outline on the extension host); past it the answer says how many were not checked.
+const MAX_CROSS_CHECK_ROWS = 200;
+// The load check's deadline for its one workspace-symbol request (ms); past it, no verdict.
+const LOAD_CHECK_TIMEOUT_MS = 10000;
 const NOT_LOADED_REASON = 'the C# language server gave no call-hierarchy item: its file may not be in a loaded project (not in the solution, or the project failed to load)';
 const NOT_COMPUTED = {
   'top-level': 'not computed: callers of a C# file\'s top-level statements are not searched yet',
@@ -150,18 +182,39 @@ function isCsharpCallSite(text, site, name) {
 /**
  * C#'s caller extras. Keeps, until `clear()`, each file's outline and each target's dispatch.
  * @param {{ trace?: (message: string) => void, readText?: (file: string) => string|null,
- *   repoRoot?: string|null, indexOf?: (() => Promise<any>)|null, serverSteady?: () => boolean }} [options]
+ *   repoRoot?: string|null, indexOf?: (() => Promise<any>)|null, serverSteady?: () => boolean,
+ *   services?: { workspaceSymbols?: (query: string, timeoutMs?: number) => Promise<Array<{ name: string, file: string }>|null> }|null,
+ *   loadKey?: () => number|null }} [options]
  *   `indexOf`: the syntax index for the dispatch lookup (`sessionIndex` by default, for
  *   `repoRoot`); resolves null when there is none. `readText` (tests): a file's text.
  *   `serverSteady`: false once the C# server reported a state change after the probe trusted
  *   it (the provider's); every answer is then incomplete (SERVER_CHANGED_REASON).
+ *   `services` (the editor's) and `loadKey` (the provider's load count, null for none): the
+ *   load check (review S6), once per key.
  * @returns {import('../types').EditorCallerExtras}
  */
 function createCsharpEditorExtras({
   trace = () => {}, readText = (file) => readTextOfOffsets(file, { maxBytes: MAX_CSHARP_FILE_BYTES }),
-  repoRoot = null, indexOf = null, serverSteady = () => true,
+  repoRoot = null, indexOf = null, serverSteady = () => true, services = null, loadKey = () => null,
 } = {}) {
   const getIndex = indexOf || (() => (repoRoot ? sessionIndex(repoRoot, trace) : Promise.resolve(null)));
+  // The run's evidence about the load (review S6, FP5). Owner: these extras; reset by
+  // `clear()` (each analysis) and `beginRetry()` (a caller retry run), which also bump
+  // `generation`: a query of an earlier run that answers late changes nothing here.
+  // `missRecorded`: an answer of this run recorded a miss, so every later C# answer is
+  // incomplete with the same reason (`moreCallers`), and the engine re-flags the ones
+  // already given (`languageWide`). Which projects count as loaded is the index's
+  // (`loadedWith`, from the solution files: the same whatever order the answers come in).
+  /** @type {string|null} */
+  let missRecorded = null;
+  let generation = 0;
+  // Cache: the load check per load (`loadKey()`: the provider's count of the server state
+  // when its probe said yes; null: no check), `passed` once it settled so. A pass is kept
+  // until the next load; a failure or no verdict is dropped by `clear()` and `beginRetry()`
+  // (review FP1, N3), so Refresh or the retry asks again. True: the check failed.
+  /** @type {Map<number, { check: Promise<boolean>, passed: boolean }>} */
+  const loadChecks = new Map();
+  const dropUnpassedChecks = () => { for (const [k, c] of loadChecks) if (!c.passed) loadChecks.delete(k); };
   // Cache: per file, its outline (owner: these extras; cleared by `clear()`).
   /** @type {Map<string, import('./outline').CsharpSymbol[]|null>} */
   const outlines = new Map();
@@ -222,8 +275,8 @@ function createCsharpEditorExtras({
   // `transient`: a reason comes from a missing or failed index, or from an index older than
   // the text (S8: such an answer is not kept by the resolver, so it is asked again); the
   // index's own dispatch reasons (an interface, a base, a generic interface) are lasting.
-  // `index`: the index the lookup was made in, for checks of the same query (review M1);
-  // absent when there was none.
+  // `index`: the index the lookup was made in, for checks of the same query (the cross-check
+  // `missedByServer`, the empty-answer check `indexSeesCalls`); absent when there was none.
   /** @type {Map<string, Promise<{ targets: import('../types').CallerTarget[], reasons: string[], rows: CallerRow[], transient?: boolean, index?: any }>>} */
   const dispatches = new Map();
   /** @param {string} file @param {number} pos */
@@ -349,6 +402,7 @@ function createCsharpEditorExtras({
       // A query starts before its `callerTargets` (the resolver, the harness): a failed
       // lookup of an earlier query is asked again; within this query it is shared (M1).
       forgetTransient(file, pos);
+      const queryGeneration = generation;
       const m = memberAt(file, pos);
       const notComputed = m && Object.hasOwn(NOT_COMPUTED, m.member) ? /** @type {Record<string, string>} */ (NOT_COMPUTED)[m.member] : null;
       const primary = !!m && m.member === 'primary-constructor';
@@ -358,6 +412,9 @@ function createCsharpEditorExtras({
       const explicit = !!m && m.member === 'method' && m.explicit;
       let sawValueUse = false;
       let kept = 0;
+      // The files Roslyn's answer (as `filter` kept it) has a caller in: the cross-check's base.
+      /** @type {Set<string>} */
+      let keptFiles = new Set();
       let outsideCount = 0;
       const outsideReason = () => `${outsideCount} caller(s) in files outside the repository are not listed`;
       return {
@@ -391,48 +448,77 @@ function createCsharpEditorExtras({
           // only when every merged row carries it (C-D5).
           const merged = mergeCallerRows([out]);
           kept = merged.length;
+          keptFiles = new Set(merged.map((r) => r.file));
           return { kept: merged, dropped };
         },
-        // `lasting` (S8): the reason holds for the analysis (the member's kind, its dispatch,
-        // a value use), so the resolver keeps the answer; a server reload or a missing,
-        // failed or stale index is not lasting, and the query is asked again.
+        // Review S6: an answer of an analysis that recorded a miss, or after a failed load
+        // check, is incomplete with that reason too (not lasting), and says so for the review.
+        // A query of an earlier run (FP5) records nothing and reads nothing of this one's.
         async moreCallers({ withTests = true } = {}) {
-          if (notComputed) return { callers: [], incompleteReason: notComputed, lasting: true };
-          if (primary && m) return primaryConstructorCallers(file, pos, m);
-          // Asked after the query answered: a reload that began before it may have cut it short.
-          if (!serverSteady()) return { callers: [], incompleteReason: SERVER_CHANGED_REASON };
-          if (m && (m.member === 'property' || m.member === 'indexer')) {
-            return { callers: [], incompleteReason: [PROPERTY_REASON, ...(outsideCount ? [outsideReason()] : [])].join('; '), lasting: true };
-          }
-          /** @type {string[]} */
-          const reasons = [];
-          if (sawValueUse) reasons.push(VALUE_USE_REASON);
-          if (outsideCount) reasons.push(outsideReason());
-          const d = await dispatchOf(file, pos);
-          reasons.push(...d.reasons);
-          const unknown = d.reasons.some((r) => r.startsWith(NO_INDEX_REASON) || r === NOT_INDEXED_REASON || r.startsWith(LOOKUP_FAILED_REASON));
-          // An explicit implementation's own query was not asked: an empty answer is its targets'.
-          // An empty answer may hide a failed query (S1): not lasting, a caller retry asks again.
-          const emptyGuard = !kept && (!explicit || d.targets.length > 0) && d.reasons.length > 0 && !unknown;
-          if (emptyGuard) reasons.push(EMPTY_ANSWER_REASON);
-          // An explicit implementation is never complete: its calls are its interface's.
-          if (explicit && !reasons.length) reasons.push(NOT_INDEXED_REASON);
-          if (!reasons.length) return { callers: d.rows, incompleteReason: null };
-          // `emptyMayHideFailure` (C7 F1, review M1): the guard as a flag, so the engine need not
-          // read the reason, set only when the emptiness is suspect: the syntax index sees a
-          // call Roslyn should have listed. An override, a controller action or a framework
-          // callback with no call in the repository, test-only callers with tests off and
-          // method-group uses stay a quiet "callers unknown".
-          const suspect = emptyGuard && !d.rows.length && !!d.index && await indexSeesCalls(d.index, file, pos, /** @type {any} */ (m), d.targets.length > 0, withTests);
-          return { callers: d.rows, incompleteReason: reasons.join('; '),
-            ...(d.transient || emptyGuard ? {} : { lasting: true }), ...(suspect ? { emptyMayHideFailure: true } : {}) };
+          const own = await moreOf(withTests);
+          if (notComputed || queryGeneration !== generation) return own;
+          if (own.notice === SERVER_MISSED_NOTICE) { missRecorded = missRecorded || SERVER_MISSED_REASON; return { ...own, languageWide: missRecorded }; }
+          const checkFailed = !missRecorded && await loadCheckFailed(file);
+          if (queryGeneration !== generation) return own;
+          if (checkFailed) missRecorded = missRecorded || LOAD_CHECK_REASON;
+          if (!missRecorded) return own;
+          const rest = { ...own };
+          delete rest.lasting;
+          return { ...rest, incompleteReason: [missRecorded, own.incompleteReason].filter(Boolean).join('; '), notice: SERVER_MISSED_NOTICE, languageWide: missRecorded };
         },
       };
+      /**
+       * The answer's own additions. `lasting` (S8): the reason holds for the analysis (the
+       * member's kind, its dispatch, a value use), so the resolver keeps the answer; a server
+       * reload or a missing, failed or stale index is not lasting, and the query is asked again.
+       * @param {boolean} withTests
+       * @returns {Promise<{ callers: CallerRow[], incompleteReason: string|null, lasting?: boolean, emptyMayHideFailure?: boolean, notice?: string }>}
+       */
+      async function moreOf(withTests) {
+        if (notComputed) return { callers: [], incompleteReason: notComputed, lasting: true };
+        if (primary && m) return primaryConstructorCallers(file, pos, m);
+        // Asked after the query answered: a reload that began before it may have cut it short.
+        if (!serverSteady()) return { callers: [], incompleteReason: SERVER_CHANGED_REASON };
+        if (m && (m.member === 'property' || m.member === 'indexer')) {
+          return { callers: [], incompleteReason: [PROPERTY_REASON, ...(outsideCount ? [outsideReason()] : [])].join('; '), lasting: true };
+        }
+        /** @type {string[]} */
+        const reasons = [];
+        if (sawValueUse) reasons.push(VALUE_USE_REASON);
+        if (outsideCount) reasons.push(outsideReason());
+        const d = await dispatchOf(file, pos);
+        reasons.push(...d.reasons);
+        const unknown = d.reasons.some((r) => r.startsWith(NO_INDEX_REASON) || r === NOT_INDEXED_REASON || r.startsWith(LOOKUP_FAILED_REASON));
+        // F3: in the index this query's dispatch lookup used (none: no cross-check). An
+        // explicit implementation's calls are its interface's: not cross-checked.
+        const check = d.index && !unknown && m && m.member === 'method' && !explicit ? await missedByServer(d.index, file, pos, keptFiles, withTests) : { rows: [], more: 0 };
+        const missed = check.rows;
+        if (missed.length) reasons.unshift(check.more ? `${SERVER_MISSED_REASON} (${check.more} more caller(s) it found were not checked)` : SERVER_MISSED_REASON);
+        // An explicit implementation's own query was not asked: an empty answer is its targets'.
+        // An empty answer may hide a failed query (S1): not lasting, a caller retry asks again.
+        const emptyGuard = !kept && !missed.length && (!explicit || d.targets.length > 0) && d.reasons.length > 0 && !unknown;
+        if (emptyGuard) reasons.push(EMPTY_ANSWER_REASON);
+        // An explicit implementation is never complete: its calls are its interface's.
+        if (explicit && !reasons.length) reasons.push(NOT_INDEXED_REASON);
+        if (!reasons.length) return { callers: d.rows, incompleteReason: null };
+        // `emptyMayHideFailure` (C7 F1, review M1): the guard as a flag, so the engine need not
+        // read the reason, set only when the emptiness is suspect: the syntax index sees a
+        // call Roslyn should have listed. An override, a controller action or a framework
+        // callback with no call in the repository, test-only callers with tests off and
+        // method-group uses stay a quiet "callers unknown".
+        const suspect = emptyGuard && !d.rows.length && !!d.index && await indexSeesCalls(d.index, file, pos, /** @type {any} */ (m), d.targets.length > 0, withTests);
+        // A miss is not lasting: the projects may load later, and the query is asked again.
+        return { callers: [...d.rows, ...missed], incompleteReason: reasons.join('; '),
+          ...(d.transient || emptyGuard || missed.length ? {} : { lasting: true }), ...(suspect ? { emptyMayHideFailure: true } : {}),
+          ...(missed.length ? { notice: SERVER_MISSED_NOTICE } : {}) };
+      }
     },
     // Roslyn answers for the loaded solution, tests included; calls through interfaces are
     // the dispatch reasons'.
     unseenUsers: async () => null,
-    clear() { outlines.clear(); membersByFile.clear(); dispatches.clear(); transientIds.clear(); recheckSessionIndexes(); },
+    clear() { outlines.clear(); membersByFile.clear(); dispatches.clear(); transientIds.clear(); generation++; missRecorded = null; dropUnpassedChecks(); recheckSessionIndexes(); },
+    // A caller retry run (review FP5): its answers decide the miss afresh.
+    beginRetry() { generation++; missRecorded = null; dropUnpassedChecks(); },
   };
 
   /**
@@ -450,6 +536,8 @@ function createCsharpEditorExtras({
    */
   async function indexSeesCalls(idx, file, pos, m, askedInterface, withTests) {
     try {
+      // The index's own check (review FP2): its `#if` regions and its loaded projects too.
+      if (typeof idx.seesCallsOf === 'function') return await idx.seesCallsOf({ file, pos, name: m.name, className: m.className, askedInterface, withTests }) === true;
       const answer = await idx.callersOfWithStatus({ file, pos, name: m.name, className: m.className });
       const { isTestFile } = require('../../engine/diff');
       const { conditionalSpans } = require('./syntactic-index');
@@ -465,6 +553,91 @@ function createCsharpEditorExtras({
       trace(`csharp: index callers for the empty-answer check failed at ${relOf(file)}@${pos}: ${e && /** @type {any} */ (e).message}`);
       return false;
     }
+  }
+
+  /**
+   * The cross-check (C7 F3): the syntax index's direct callers of the method at `pos` in files
+   * where Roslyn's answer has no caller (`seenFiles`), as rows. The index's worker leaves out
+   * the seen files, `#if` regions, projects not loaded with the method's (review S5, FP3:
+   * decided from the solution files, so a project of the solution that failed to load is
+   * caught, one outside it is not counted) and, without `withTests`, test files, and returns
+   * at most MAX_CROSS_CHECK_ROWS rows (`more`: past it; review S8). A row counts only where
+   * the current text still has it (its member's name and label, or the file's module row).
+   * None when the index has no `missedCallersOf` or its lookup fails (traced): the answer is
+   * then as Roslyn gave it, as before F3.
+   * @param {any} idx @param {string} file @param {number} pos @param {Set<string>} seenFiles @param {boolean} withTests
+   * @returns {Promise<{ rows: CallerRow[], more: number }>}
+   */
+  async function missedByServer(idx, file, pos, seenFiles, withTests) {
+    /** @type {any} */
+    let found;
+    try {
+      if (typeof idx.missedCallersOf !== 'function') return { rows: [], more: 0 };
+      found = await idx.missedCallersOf({ file, pos, seen: [...seenFiles], withTests, cap: MAX_CROSS_CHECK_ROWS });
+    } catch (e) {
+      trace(`csharp: no cross-check of ${relOf(file)}@${pos} with the syntax index: ${e && /** @type {any} */ (e).message}`);
+      return { rows: [], more: 0 };
+    }
+    const { isTestFile } = require('../../engine/diff');
+    /** @type {CallerRow[]} */
+    const out = [];
+    for (const c of /** @type {Array<import('../types').SyntacticCaller & { project: string }>} */ (found.rows)) {
+      if (outsideRepo(c.file)) continue;
+      const test = repoRoot ? isTestFile(repoRoot, c.file) : false;
+      if (test && !withTests) continue;
+      const members = membersOf(c.file);
+      if (!members) continue;
+      if (!members.some((x) => x.namePos === c.pos && x.label === c.label) && c.pos !== modulePosOf(c.file)) continue;
+      out.push({ file: c.file, label: c.label, pos: c.pos, sites: c.callSites.length, callSites: c.callSites, test });
+    }
+    if (found.unloaded) trace(`csharp: ${found.unloaded} direct caller(s) of ${relOf(file)}@${pos} the syntax index found are in projects no solution file lists with its project: not counted as missed`);
+    if (out.length) {
+      const files = new Set(out.map((r) => relOf(r.file)));
+      trace(`csharp: the language server's answer for ${relOf(file)}@${pos} lacks ${out.length} direct caller(s) the syntax index found, in ${files.size} file(s) (${[...files].slice(0, 3).join(', ')}${files.size > 3 ? ', …' : ''}${found.more ? `; ${found.more} more not checked` : ''}): added, incomplete`);
+    }
+    return { rows: out, more: out.length ? found.more : 0 };
+  }
+
+  /**
+   * The load check (review S6), once per load (`loadKey()`): whether the server sees a type
+   * the index has declared in a project other than `file`'s, through one workspace-symbol
+   * request for its name (`services.workspaceSymbols`). A server whose projects failed to
+   * load still answers the open files (F0), so a symbol of another, unopened project is the
+   * cheapest evidence of a load: workspace/symbol reads the server's declaration index, with
+   * no compilation and no document to open (opening one would put it in the server's
+   * miscellaneous project and answer anyway). True only on a definite miss: the request
+   * answered and no symbol of that name is in that file. No services, no index, one project,
+   * a failed or timed-out request: false (no evidence). Never rejects.
+   * @param {string} file @returns {Promise<boolean>}
+   */
+  function loadCheckFailed(file) {
+    const key = loadKey();
+    if (key === null || !services || typeof /** @type {any} */ (services).workspaceSymbols !== 'function') return Promise.resolve(false);
+    let entry = loadChecks.get(key);
+    if (!entry) {
+      const made = { check: Promise.resolve(false), passed: false };
+      made.check = (async () => {
+        try {
+          const idx = await getIndex();
+          if (!idx || typeof idx.typeForLoadCheck !== 'function') return false;
+          const t = await idx.typeForLoadCheck({ file });
+          if (!t) { trace('csharp: load check skipped: no type of another project of the same solution to ask for'); return false; }
+          const found = await /** @type {any} */ (services).workspaceSymbols(t.name, LOAD_CHECK_TIMEOUT_MS);
+          if (found === null) { trace(`csharp: load check: no answer for \`${t.name}\` (${relOf(t.file)}): no verdict`); return false; }
+          const same = (/** @type {string} */ a) => sameFilePath(a, t.file);
+          const ok = found.some((/** @type {{ name: string, file: string }} */ x) => x.name.replace(/<.*$/, '') === t.name && same(x.file));
+          trace(`csharp: load check ${ok ? 'passed' : 'FAILED'}: the language server ${ok ? 'sees' : 'does not see'} \`${t.name}\` of project ${t.project || '(root)'} (${relOf(t.file)}; ${found.length} symbol(s) answered)`);
+          made.passed = ok;
+          return !ok;
+        } catch (e) {
+          trace(`csharp: load check failed to run: ${e && /** @type {any} */ (e).message}`);
+          return false;
+        }
+      })();
+      entry = made;
+      loadChecks.set(key, entry);
+    }
+    return entry.check;
   }
 
   /**
@@ -499,6 +672,16 @@ function createCsharpEditorExtras({
   }
 }
 
+/**
+ * Whether two absolute paths name one file: separators and, for Windows paths (a drive
+ * letter; the editor writes `c:\\`, git `C:\\`), case folded (review FP4). Pure.
+ * @param {string} a @param {string} b
+ */
+function sameFilePath(a, b) {
+  const norm = (/** @type {string} */ p) => { const k = p.replace(/\\/g, '/'); return /^[A-Za-z]:\//.test(k) || process.platform === 'win32' ? k.toLowerCase() : k; };
+  return norm(a) === norm(b);
+}
+
 // ---- the session's syntax index (the extension host) -----------------------------------------
 
 // Cache: the index built for one tree state of one repository, as a promise, and the worker
@@ -522,7 +705,7 @@ const sessionPools = new Map();
 /**
  * The repository's C# syntax index for the session, built once per tree state in a worker
  * (./index-worker.js; ./provider.js `indexRepositoryWithin`: every C# file the rules handle,
- * within the editor's bound), as an object whose `dispatchOf` and `callersOfWithStatus`
+ * within the editor's bound), as an object whose `dispatchOf`, `callersOfWithStatus` and `directCallersOf`
  * resolve the worker's answers. Rejects with the reason when there is no index: past the
  * bound (the files and MiB found and the bound), or the worker failed or timed out. Where
  * the worker cannot start, the index is built in this thread within the CLI's smaller bound
@@ -581,9 +764,13 @@ async function sessionIndex(repoRoot, trace, options = {}) {
     trace(`csharp: syntax index for dispatch ${built.built ? 'built' : 'kept (built earlier for this tree state)'} in ${built.ms}ms in its worker (${built.size} of ${built.files} file(s), ${mib(built.bytes)} MiB; worker heap peak ${built.heapPeakMb} MiB, ${built.heapMb} MiB after)`);
     const build = built.build;
     entry.usable = () => owned.serves(build);
-    /** @param {'dispatchOf'|'callersOfWithStatus'} kind @param {any} arg */
+    /** @param {'dispatchOf'|'callersOfWithStatus'|'directCallersOf'|'missedCallersOf'|'seesCallsOf'|'typeForLoadCheck'} kind @param {any} arg */
     const ask = (kind, arg) => owned.query(build, kind, state, arg);
-    return { size: built.size, dispatchOf: (/** @type {any} */ arg) => ask('dispatchOf', arg), callersOfWithStatus: (/** @type {any} */ arg) => ask('callersOfWithStatus', arg) };
+    return {
+      size: built.size, dispatchOf: (/** @type {any} */ arg) => ask('dispatchOf', arg), callersOfWithStatus: (/** @type {any} */ arg) => ask('callersOfWithStatus', arg),
+      directCallersOf: (/** @type {any} */ arg) => ask('directCallersOf', arg), missedCallersOf: (/** @type {any} */ arg) => ask('missedCallersOf', arg),
+      seesCallsOf: (/** @type {any} */ arg) => ask('seesCallsOf', arg), typeForLoadCheck: (/** @type {any} */ arg) => ask('typeForLoadCheck', arg),
+    };
   })();
   sessionIndexes.set(repoRoot, entry);
   return entry.index;
@@ -649,7 +836,7 @@ function recheckSessionIndexes() {
 }
 
 module.exports = {
-  createCsharpEditorExtras, isCsharpCallSite, memberAtIn, shortCallerName, sessionIndex, recheckSessionIndexes,
+  createCsharpEditorExtras, isCsharpCallSite, sameFilePath, SERVER_MISSED_REASON, SERVER_MISSED_NOTICE, LOAD_CHECK_REASON, MAX_CROSS_CHECK_ROWS, memberAtIn, shortCallerName, sessionIndex, recheckSessionIndexes,
   disposeSessionIndexes, SERVER_CHANGED_REASON, STALE_TARGET_REASON, LOOKUP_FAILED_REASON,
   VALUE_USE_REASON, EMPTY_ANSWER_REASON, NO_INDEX_REASON, NOT_INDEXED_REASON, PROPERTY_REASON,
   PRIMARY_CONSTRUCTOR_REASON, NOT_LOADED_REASON, NOT_COMPUTED, MAX_CSHARP_FILE_BYTES,

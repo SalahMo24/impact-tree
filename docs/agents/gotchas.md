@@ -15,6 +15,12 @@ Facts no config confesses, each found the slow way.
 - Driver `click:`/`expand:` only see Review rows on screen; a row scrolled out of view fails.
 - On macOS, running an editor's binary inside its `.app` bundle with `--version` starts the whole
   app. Read the version from the bundle's `Info.plist` (`CFBundleShortVersionString`) instead.
+- `dotnet` must be on PATH for the C# driver, not only `DOTNET_ROOT`. Roslyn starts its MSBuild
+  build host as a bare `dotnet` from PATH; without it every project fails to load ("Error while
+  loading … start process 'dotnet'" in the C# output) while the server still answers from the
+  open files. `dotnet.toolingRuntimePath` and `DOTNET_ROOT` only pick the server's own runtime.
+- With two or more changed files, a driver `wait:` on a method row needs `expand:` of its folder
+  and its file first: rows under a collapsed node are not on screen.
 
 ## Analysis
 

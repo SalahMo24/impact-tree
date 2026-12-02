@@ -296,6 +296,8 @@
  * @property {(file: string, pos: number) => Promise<string|null>} unseenUsers Asked before
  *   "none": the reason the answer is unknown after all, or null. Never rejects.
  * @property {() => void} clear A new analysis starts: drop what was learnt.
+ * @property {() => void} [beginRetry] A caller retry run starts (no `clear()`): drop what holds
+ *   for one run only (C#: a recorded miss).
  * @property {(file: string, pos: number) => Promise<import('../engine/caller-contract').PathEdgesAnswer>} [pathEdges]
  *   Walk-only edges of the function whose name is at `pos` (TypeScript: the functions that
  *   pass it in a JSX attribute, src/engine/edges-jsx.js). Asked by the impact walk alone,
@@ -348,7 +350,7 @@
  *   Removes callers the server reports wrongly. `kept` replaces the callers, so a kept
  *   caller may be a copy with fewer `callSites` (Go keeps only a caller's calls);
  *   `dropped` counts the callers removed.
- * @property {((options?: { withTests?: boolean }) => Promise<{ callers: import('../engine/caller-contract').CallerRow[], incompleteReason: string|null, lasting?: boolean, emptyMayHideFailure?: boolean }>)|null} moreCallers
+ * @property {((options?: { withTests?: boolean }) => Promise<{ callers: import('../engine/caller-contract').CallerRow[], incompleteReason: string|null, lasting?: boolean, emptyMayHideFailure?: boolean, notice?: string, languageWide?: string }>)|null} moreCallers
  *   Callers the server cannot see; `incompleteReason` when that search failed or the answer
  *   cannot be complete. Never rejects. Null when there is nothing to search, so the answer
  *   needs no wait. `lasting: true`: the reason holds for the whole analysis (C#: calls
@@ -357,8 +359,14 @@
  *   again, in a caller retry run too. `emptyMayHideFailure: true` (with `incompleteReason`):
  *   an empty answer here may hide a failed query (C#'s empty-answer guard, set only when
  *   another source sees a call); the answer carries it (CallerAnswer), and with no caller
- *   the engine counts the search as failed. `options.withTests` is the query's: false, a
- *   check may leave test callers out.
+ *   the engine counts the search as failed.
+ *   `notice` (with `incompleteReason`): a review-level notice this answer asks for (C#: the
+ *   server missed callers its syntax index found, C7 F3); the answer carries it and the
+ *   engine adds each distinct one to the review's warnings once, with the count.
+ *   `languageWide` (with `notice`): a reason that holds for every answer of this language in
+ *   the analysis (C#: its server missed callers, review S6); the engine makes the language's
+ *   other answers incomplete with it, those already given included. Told
+ *   `withTests` (default true): test callers are left out of the answer when false.
  */
 
 /**
