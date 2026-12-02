@@ -65,6 +65,11 @@ function handle(message) {
     return { callers: answer.callers.map(plainRow), incompleteReason: answer.incompleteReason };
   }
   if (message.kind === 'directCallersOf') return index.directCallersOf(message.arg).map(plainRow);
+  if (message.kind === 'missedCallersOf') {
+    const found = index.missedCallersOf(message.arg);
+    return { rows: found.rows.map((/** @type {any} */ c) => ({ ...plainRow(c), project: c.project })), more: found.more, seenProjects: [...found.seenProjects], targetProject: found.targetProject };
+  }
+  if (message.kind === 'typeForLoadCheck') { const t = index.typeForLoadCheck(message.arg); return t && { name: t.name, file: t.file, project: t.project }; }
   throw new Error(`unknown request ${message.kind}`);
 }
 

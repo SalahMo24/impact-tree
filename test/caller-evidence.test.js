@@ -573,3 +573,44 @@ test('an incomplete finding ranks as needing attention in its file, never as ok'
   assert.match(provider.getTreeItem(fileRow).description, /^1 needs attention  ·  /, 'the file counts it as needing attention');
   assert.deepEqual((await provider.getChildren(fileRow)).filter((r) => r.type !== 'spacer').map((r) => r.label), ['partial', 'fine'], 'and ranks it first');
 });
+
+test('review S6: an answer whose reason holds for its whole language makes every change of that language incomplete, those answered before it included', async () => {
+  const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'it-wide-')));
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const write = (rel, text) => { fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true }); fs.writeFileSync(path.join(repo, rel), text); };
+  try {
+    git('init', '-q', '--initial-branch=main'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.com');
+    write('tsconfig.json', JSON.stringify({ include: ['src'] }));
+    write('.gitignore', 'node_modules\n');
+    const names = ['early', 'wide', 'none', 'partial'];
+    write('src/a.ts', names.map((n) => `export function ${n}(n: number) { return n; }\n`).join(''));
+    git('add', '-A'); git('commit', '-qm', 'base');
+    fs.mkdirSync(path.join(repo, 'node_modules'));
+    fs.symlinkSync(path.dirname(require.resolve('typescript/package.json')), path.join(repo, 'node_modules', 'typescript'));
+    write('src/a.ts', names.map((n) => `export function ${n}(n: number, m = 0) { return n; }\n`).join(''));
+    const callers = [{ label: 'user', file: path.join(repo, 'src/b.ts'), pos: 0, test: false, sites: 0, callSites: [] }];
+    const WHY = 'the server missed callers the index found';
+    const answers = {
+      early: { state: 'resolved', callers, complete: true },
+      wide: { state: 'resolved', callers, complete: false, reason: WHY, notice: 'the server may not have loaded', languageWide: WHY },
+      none: { state: 'none', callers: [], complete: true },
+      partial: { state: 'resolved', callers, complete: false, reason: 'through an interface' },
+    };
+    const asked = [];
+    const resolver = {
+      callerState: async (file, pos) => {
+        const name = /function (\w+)/.exec(fs.readFileSync(file, 'utf8').slice(pos - 9))[1];
+        asked.push(name);
+        return answers[name];
+      },
+      incoming: async () => [], stats: () => ({}), dispose() {},
+    };
+    const r = await analyze(repo, { mode: 'working', skipForest: true, deferTestReach: true, concurrency: 1, makeResolver: () => resolver });
+    assert.ok(asked.indexOf('early') < asked.indexOf('wide'), 'one change was answered before the miss');
+    const of = (label) => r.allChanged.find((c) => c.label === label);
+    assert.deepEqual(names.map((n) => [n, of(n).callersComplete, of(n).callersIncompleteReason]), [
+      ['early', false, WHY], ['wide', false, WHY], ['none', false, WHY], ['partial', false, `${WHY}; through an interface`],
+    ]);
+    assert.deepEqual(r.warnings.filter((w) => w.includes('may not have loaded')), ['the server may not have loaded (4 change(s))']);
+  } finally { fs.rmSync(repo, { recursive: true, force: true }); }
+});

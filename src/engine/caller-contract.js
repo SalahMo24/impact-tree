@@ -38,6 +38,9 @@
  *   (C#: its server missed callers the syntax index found, so its projects may not have
  *   loaded). Only on an incomplete answer; the engine adds each distinct one to the
  *   review's warnings once.
+ * @property {string} [languageWide] With `notice`: a reason that puts every answer of this
+ *   answer's language in the analysis in doubt (C#: its server missed callers or failed the
+ *   load check, review S6). The engine makes the language's other answers incomplete with it.
  */
 
 /**
@@ -55,6 +58,7 @@
  * @property {boolean} [retryable] As in CallerAnswer.
  * @property {boolean} [emptyMayHideFailure] As in CallerAnswer.
  * @property {string} [notice] As in CallerAnswer.
+ * @property {string} [languageWide] As in CallerAnswer.
  */
 
 /**

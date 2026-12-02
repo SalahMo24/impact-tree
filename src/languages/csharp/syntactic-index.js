@@ -2608,7 +2608,68 @@ function createCsharpSyntacticIndex(sources, {
     return { targets, reasons, rows };
   }
 
-  return { symbolAt, callersOfWithStatus, directCallersOf, unresolvedCallsTo, size: byFile.size, skipped, scopeNote, byFile, undeclaredBase, targetsAt, dispatchOf };
+  /**
+   * The cross-check's query (C7 F3, review S5/S8): `directCallersOf`'s rows in files not in
+   * `seen` (the files the server's answer has a caller in), test files left out unless
+   * `withTests`, at most `cap` rows (by file, then position; `more`: how many past it), each
+   * with its project directory (`csharpProjectDir`, '' without projects). `seenProjects`:
+   * the project directories of the `seen` files the index has; `targetProject`: `file`'s
+   * (null when the index does not have it). So the editor sends the
+   * worker a file list and gets back a bounded list, not every direct caller.
+   * @param {{ file: string, pos: number, seen?: string[], withTests?: boolean, cap?: number }} target
+   * @returns {{ rows: Array<import('../types').SyntacticCaller & { project: string }>, more: number, seenProjects: string[], targetProject: string|null }}
+   */
+  function missedCallersOf({ file, pos, seen = [], withTests = true, cap = 200 }) {
+    const { isTestPath } = require('../../engine/diff');
+    const seenSet = new Set(seen);
+    const all = directCallersOf({ file, pos })
+      .filter((c) => !seenSet.has(c.file))
+      .map((c) => ({ c, rec: /** @type {FileRec} */ (byFile.get(c.file)) }))
+      .filter(({ rec }) => rec && (withTests || !isTestPath(rec.rel)))
+      .sort((a, b) => (a.c.file < b.c.file ? -1 : a.c.file > b.c.file ? 1 : a.c.pos - b.c.pos));
+    /** @type {Set<string>} */
+    const seenProjects = new Set();
+    for (const f of seenSet) { const rec = byFile.get(f); if (rec) seenProjects.add(rec.project); }
+    const target = byFile.get(file);
+    return {
+      rows: all.slice(0, cap).map(({ c, rec }) => ({ ...c, project: rec.project })), more: Math.max(0, all.length - cap),
+      seenProjects: [...seenProjects], targetProject: target ? target.project : null,
+    };
+  }
+
+  /**
+   * A type for the load check (review S6): one declared once in the index by simple name (so
+   * a workspace symbol search for it is not ambiguous), not partial, generated, nested, in a
+   * test file or a Razor/XAML project, in a project directory other than `file`'s. The first
+   * by path, then position. Null when every type is in `file`'s project (one project).
+   * @param {{ file: string }} target
+   * @returns {{ name: string, file: string, project: string }|null}
+   */
+  function typeForLoadCheck({ file }) {
+    const { isTestPath } = require('../../engine/diff');
+    const own = byFile.get(file);
+    const ownProject = own ? own.project : projectOf(root ? path.relative(root, file).split(path.sep).join('/') : file);
+    /** @type {Map<string, number>} */
+    const count = new Map();
+    /** @type {Array<{ name: string, file: string, project: string, pos: number }>} */
+    const candidates = [];
+    for (const rec of byFile.values()) {
+      for (const t of rec.fileTypes.values()) count.set(t.simple, (count.get(t.simple) || 0) + 1);
+    }
+    for (const list of typesByKey.values()) {
+      for (const t of list) {
+        count.set(t.simple, (count.get(t.simple) || 0) + (t.parts.length ? 1 : 0));
+        const rec = t.parts[0];
+        if (!rec || t.parts.length !== 1 || t.partial || t.generated || t.outer || t.arity || rec.ui || t.project === ownProject || isTestPath(rec.rel)) continue;
+        candidates.push({ name: t.simple, file: rec.file, project: t.project, pos: t.namePos });
+      }
+    }
+    candidates.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : a.pos - b.pos));
+    const pick = candidates.find((c) => count.get(c.name) === 1);
+    return pick ? { name: pick.name, file: pick.file, project: pick.project } : null;
+  }
+
+  return { symbolAt, callersOfWithStatus, directCallersOf, missedCallersOf, typeForLoadCheck, unresolvedCallsTo, size: byFile.size, skipped, scopeNote, byFile, undeclaredBase, targetsAt, dispatchOf };
 }
 
 /**

@@ -22,7 +22,10 @@
   "called from 1 place" as a complete answer. Now the direct callers the syntax index finds
   in files the server's answer lacks are added, the answer is marked incomplete with the
   reason, and the review shows one notice that the C# projects may not have loaded, pointing
-  at the C# output. A later search asks the server again.
+  at the C# output; every other C# answer of that review is marked incomplete too. Once per
+  load, Impact Tree also asks the server for one type of another project, and treats a server
+  that does not see it the same way. Calls under `#if`/`#else` and callers in projects outside
+  the loaded solution are not counted as missed. A later search asks the server again.
 
 ## 1.0.6 — 2026-11-17
 

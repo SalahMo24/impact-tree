@@ -43,6 +43,7 @@ const { realClock } = require('../engine/clock');
  *   isServerWarm: () => boolean,
  *   expectReload: () => void,
  *   beginAnalysis: () => void,
+ *   workspaceSymbols: (query: string, timeoutMs?: number) => Promise<Array<{ name: string, file: string }>|null>,
  * }} VscodeServices
  * - `isWarm()`: a caller query (incoming calls) answered, so the server has the project
  *   loaded and caller queries get the ordinary deadline.
@@ -816,10 +817,30 @@ function createVscodeServices({
     return false;
   }
 
+  /**
+   * The workspace symbols named `query` (`vscode.executeWorkspaceSymbolProvider`), as their
+   * name and file: C#'s load check (review S6) asks for one type of another project. Null
+   * when the request fails or times out: no evidence either way. Never rejects.
+   * @param {string} query @param {number} [timeoutMs]
+   * @returns {Promise<Array<{ name: string, file: string }>|null>}
+   */
+  async function workspaceSymbols(query, timeoutMs = queryTimeoutMs) {
+    try {
+      const found = await ask('vscode.executeWorkspaceSymbolProvider', [query], timeoutMs);
+      if (!Array.isArray(found)) return null;
+      return found.filter((x) => isObject(x) && x.location && x.location.uri && typeof x.location.uri.fsPath === 'string')
+        .map((x) => ({ name: String(x.name), file: x.location.uri.fsPath }));
+    } catch (e) {
+      trace(`workspace symbols for "${query}" failed: ${e && /** @type {any} */ (e).message}`);
+      return null;
+    }
+  }
+
   return {
     ...warmScope,
     callerQuery,
     warmUp,
+    workspaceSymbols,
     isWarm: () => callersReady,
     isServerWarm: () => serverWarm,
     expectReload() {

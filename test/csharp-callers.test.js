@@ -13,7 +13,7 @@ const { csharpOutline } = require('../src/languages/csharp/outline');
 const {
   createCsharpEditorExtras, EMPTY_ANSWER_REASON, VALUE_USE_REASON, NOT_COMPUTED, PRIMARY_CONSTRUCTOR_REASON, NOT_LOADED_REASON, isCsharpCallSite,
   PROPERTY_REASON, STALE_TARGET_REASON, SERVER_CHANGED_REASON, shortCallerName, NO_INDEX_REASON,
-  SERVER_MISSED_REASON, SERVER_MISSED_NOTICE,
+  SERVER_MISSED_REASON, SERVER_MISSED_NOTICE, LOAD_CHECK_REASON, MAX_CROSS_CHECK_ROWS,
 } = require('../src/languages/csharp/editor-extras');
 const { createCsharpProvider, createServerStateTracker, NO_HIERARCHY_NOTE, STILL_LOADING_REASON } = require('../src/languages/csharp/provider');
 const { createHierarchyResolver } = require('./lsp-harness/harness-languages');
@@ -54,7 +54,7 @@ const index = createCsharpSyntacticIndex(Object.entries(FILES).map(([p, text]) =
 // The index without its cross-check (C7 F3, `directCallersOf`): for tests whose faked Roslyn
 // answer leaves out a direct caller on purpose (an empty answer, a subset of rows), so they
 // check the rule they are about, not the cross-check (its own tests below).
-const noCrossCheck = { ...index, directCallersOf: undefined };
+const noCrossCheck = { ...index, directCallersOf: undefined, missedCallersOf: undefined };
 
 /** The outline member `name` (of `member` kind) in `rel`: its name position. */
 function posOf(/** @type {string} */ rel, /** @type {string} */ member, /** @type {string} */ name, /** @type {string|null} */ typeName = null) {
@@ -999,6 +999,12 @@ test('S2: the worker\'s answers equal the in-thread index\'s; build, files and h
     const direct = await viaWorker.directCallersOf(IMPL_ARG(repo.dir));
     assert.deepEqual(direct, plain(local.directCallersOf(IMPL_ARG(repo.dir))));
     assert.deepEqual(direct.map((/** @type {any} */ c) => c.label).sort(), ['Impl.Use()', 'Program.cs'], 'F3: direct callers only');
+    // Review S5/S8/S6: the bounded cross-check query and the load check's type, as in-thread.
+    const missArg = { ...IMPL_ARG(repo.dir), seen: [], withTests: true, cap: 1 };
+    const miss = await viaWorker.missedCallersOf(missArg);
+    assert.deepEqual(miss, plain(local.missedCallersOf(missArg)));
+    assert.equal(miss.rows.length + miss.more, 2);
+    assert.deepEqual(await viaWorker.typeForLoadCheck({ file: IMPL_ARG(repo.dir).file }), plain(local.typeForLoadCheck({ file: IMPL_ARG(repo.dir).file })));
   } finally {
     repo.done();
   }
@@ -1327,12 +1333,12 @@ test('F3: no index, a failed lookup or an index row the text no longer has: no c
   assert.deepEqual(none.answer.callers.map((c) => c.label), ['Calc.Local()']);
   assert.equal(none.answer.notice, undefined);
   assert.doesNotMatch(String(none.answer.reason), /missed callers/);
-  const failing = { ...f3Index, directCallersOf: async () => { throw new Error('deadline'); } };
+  const failing = { ...f3Index, missedCallersOf: async () => { throw new Error('deadline'); } };
   const failed = await f3Answer([LOCAL_ROW], { indexOf: async () => /** @type {any} */ (failing) });
   assert.deepEqual([failed.answer.complete, failed.answer.callers.length, failed.answer.notice], [true, 1, undefined]);
   assert.match(failed.traces.join('\n'), /no cross-check of Lib\/Calc\.cs@\d+ with the syntax index: deadline/);
   // The index places Use.Go elsewhere than the current text has it (an older build): not counted.
-  const moved = { ...f3Index, directCallersOf: () => f3Index.directCallersOf({ file: CALC, pos: ADD }).map((c) => (c.file === USE_FILE ? { ...c, pos: c.pos + 1 } : c)) };
+  const moved = { ...f3Index, missedCallersOf: (/** @type {any} */ arg) => { const r = f3Index.missedCallersOf(arg); return { ...r, rows: r.rows.map((c) => (c.file === USE_FILE ? { ...c, pos: c.pos + 1 } : c)) }; } };
   const stale = await f3Answer([LOCAL_ROW, ADDS_ROW], { indexOf: async () => /** @type {any} */ (moved) });
   assert.deepEqual([stale.answer.complete, stale.answer.callers.length], [true, 2]);
 });
@@ -1377,4 +1383,116 @@ public class Cond
   const add = files['Lib/Calc.cs'].indexOf('Add(');
   assert.deepEqual(ix.directCallersOf({ file: abs('Lib/Calc.cs'), pos: add }).map((c) => c.label), ['Cond.Plain()'],
     'the #else branch, the #if !SYMBOL branch, the #elif branch and an active #if branch are all left out');
+});
+
+// Review S5, S6, S8: the same files with three projects; Samples is outside the solution the
+// server opened, so it never lists a caller there.
+const S5_FILES = {
+  ...F3_FILES,
+  'Samples/Demo.cs': `namespace Samples;
+using Lib;
+public class Demo { public int Show() => Calc.Add(4, 5); }
+`,
+};
+const s5Index = createCsharpSyntacticIndex(Object.entries(S5_FILES).map(([p, text]) => ({ path: p, text })), {
+  root: ROOT, scope: 'test', projects: ['Lib/Lib.csproj', 'App/App.csproj', 'Tests/Tests.csproj', 'Samples/Samples.csproj'],
+});
+const s5Text = (/** @type {string} */ file) => /** @type {Record<string, string>} */ (S5_FILES)[path.relative(ROOT, file)] ?? null;
+
+/** Roslyn's faked answers by `file#pos`, applied as the editor applies them, through one extras. */
+function s5Extras(/** @type {any} */ options = {}) {
+  /** @type {string[]} */
+  const traces = [];
+  const extras = createCsharpEditorExtras({ readText: s5Text, repoRoot: ROOT, indexOf: async () => /** @type {any} */ (s5Index), trace: (m) => traces.push(m), ...options });
+  const ask = async (/** @type {Map<string, any[]>} */ answers, /** @type {string} */ file, /** @type {number} */ pos, withTests = true) => {
+    const { queryHierarchy, applyCallerExtras } = require('../src/languages/callers-from-hierarchy');
+    const services = /** @type {any} */ (fakeServices(answers));
+    const askAt = (/** @type {string} */ f, /** @type {number} */ p) => queryHierarchy(services, { file: f, side: 'head' }, p);
+    const r = await applyCallerExtras(await askAt(file, pos), { extras, query: extras.query(file, pos), file, pos, withTests, askAt });
+    if (r.stale) throw new Error('not stale here');
+    return r;
+  };
+  return { extras, ask, traces };
+}
+const S5_SHOW = (() => { const t = S5_FILES['Samples/Demo.cs']; return t.indexOf('Show'); })();
+
+test('F3 (review S5): a caller in a project the server listed no caller in (outside the loaded solution) is not a miss; one in a project it did list is', async () => {
+  const { ask, traces } = s5Extras();
+  // Roslyn lists Lib's, App's and the test's callers, not the sample's: complete.
+  const all = await ask(new Map([[`${CALC}#${ADD}`, [LOCAL_ROW, GO_ROW, ADDS_ROW]]]), CALC, ADD);
+  assert.deepEqual([all.answer.complete, all.answer.callers.length], [true, 3]);
+  assert.match(traces.join('\n'), /1 direct caller\(s\) of Lib\/Calc\.cs@\d+ the syntax index found are in projects the language server listed no caller in/);
+  assert.ok(S5_SHOW > 0);
+  // Roslyn lists Lib's own caller only: App and Tests are not known to be loaded, so not
+  // missed; the method's own project (Lib) is.
+  const { ask: ask2 } = s5Extras();
+  const local = await ask2(new Map([[`${CALC}#${ADD}`, [LOCAL_ROW]]]), CALC, ADD);
+  assert.deepEqual([local.answer.complete, local.answer.callers.length], [true, 1]);
+});
+
+test('F3 (review S6): once an answer records a miss, every later C# answer of the analysis is incomplete with that reason and asks for the review notice; clear() ends it', async () => {
+  const { extras, ask } = s5Extras();
+  const answers = new Map([[`${CALC}#${ADD}`, [LOCAL_ROW, GO_ROW]], [`${USE_FILE}#${GO}`, []]]);
+  // Roslyn listed Lib's and App's callers; Tests' is in a project it listed nothing in: complete.
+  assert.equal((await ask(answers, CALC, ADD)).answer.complete, true);
+  // Asked again, Roslyn leaves out App's caller (App is known to be loaded now): a miss.
+  const missed = await ask(new Map([[`${CALC}#${ADD}`, [LOCAL_ROW]]]), CALC, ADD);
+  assert.deepEqual([missed.answer.complete, missed.answer.notice, missed.answer.languageWide], [false, SERVER_MISSED_NOTICE, SERVER_MISSED_REASON]);
+  const later = await ask(answers, USE_FILE, GO);
+  assert.equal(later.answer.complete, false, 'a later answer with nothing missed of its own');
+  assert.match(String(later.answer.reason), new RegExp(`^${SERVER_MISSED_REASON.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  assert.deepEqual([later.answer.notice, later.answer.languageWide, later.lasting], [SERVER_MISSED_NOTICE, SERVER_MISSED_REASON, false]);
+  extras.clear();
+  assert.equal((await ask(answers, USE_FILE, GO)).answer.complete, true, 'the next analysis starts clean');
+});
+
+test('F3 (review S6): the load check asks once per load for a type of another project; a definite miss flags every C# answer, no answer is no verdict', async () => {
+  const GO_ANSWER = new Map([[`${USE_FILE}#${GO}`, []]]);
+  /** @param {any} reply @param {{ key?: number|null }} [o] */
+  const run = (reply, { key = 1 } = {}) => {
+    /** @type {string[]} */
+    const asked = [];
+    const services = { workspaceSymbols: async (/** @type {string} */ q) => { asked.push(q); return typeof reply === 'function' ? reply(q) : reply; } };
+    return { asked, ...s5Extras({ services, loadKey: () => key }) };
+  };
+  // The type asked for: one declared once, in a project other than the changed file's.
+  const t = s5Index.typeForLoadCheck({ file: USE_FILE });
+  assert.ok(t && t.project !== 'App', JSON.stringify(t));
+  // Seen: complete, one request for two answers.
+  const seen = run((/** @type {string} */ q) => [{ name: q, file: /** @type {any} */ (t).file }]);
+  assert.equal((await seen.ask(GO_ANSWER, USE_FILE, GO)).answer.complete, true);
+  assert.equal((await seen.ask(GO_ANSWER, USE_FILE, GO)).answer.complete, true);
+  assert.deepEqual(seen.asked, [/** @type {any} */ (t).name]);
+  assert.match(seen.traces.join('\n'), /load check passed/);
+  // Not seen (only the open file's symbols): every answer incomplete, with the notice.
+  const blind = run([]);
+  const a = (await blind.ask(GO_ANSWER, USE_FILE, GO)).answer;
+  assert.deepEqual([a.complete, a.reason, a.notice, a.languageWide], [false, LOAD_CHECK_REASON, SERVER_MISSED_NOTICE, LOAD_CHECK_REASON]);
+  assert.match(blind.traces.join('\n'), /load check FAILED/);
+  // No answer (failed, timed out) or no load to check: no verdict.
+  assert.equal((await run(null).ask(GO_ANSWER, USE_FILE, GO)).answer.complete, true);
+  const none = run([], { key: null });
+  assert.equal((await none.ask(GO_ANSWER, USE_FILE, GO)).answer.complete, true);
+  assert.deepEqual(none.asked, []);
+});
+
+test('F3 (review S8): the cross-check reads at most MAX_CROSS_CHECK_ROWS rows and says how many more it did not check', async () => {
+  const n = MAX_CROSS_CHECK_ROWS + 5;
+  const files = { 'Lib/Calc.cs': F3_FILES['Lib/Calc.cs'] };
+  for (let i = 0; i < n; i++) /** @type {any} */ (files)[`Lib/U${String(i).padStart(3, '0')}.cs`] = `namespace Lib;\npublic class U${i} { public int Go() => Calc.Add(${i}, 1); }\n`;
+  const ix = createCsharpSyntacticIndex(Object.entries(files).map(([p, text]) => ({ path: p, text })), { root: ROOT, scope: 'test' });
+  const found = ix.missedCallersOf({ file: CALC, pos: ADD, seen: [CALC], cap: MAX_CROSS_CHECK_ROWS });
+  assert.deepEqual([found.rows.length, found.more], [MAX_CROSS_CHECK_ROWS, 5], 'Calc.Local is seen; 205 others, 200 returned');
+  /** @type {string[]} */
+  const read = [];
+  const extras = createCsharpEditorExtras({
+    readText: (f) => { read.push(f); return /** @type {any} */ (files)[path.relative(ROOT, f)] ?? null; }, repoRoot: ROOT, indexOf: async () => /** @type {any} */ (ix),
+  });
+  const { queryHierarchy, applyCallerExtras } = require('../src/languages/callers-from-hierarchy');
+  const services = /** @type {any} */ (fakeServices(new Map([[`${CALC}#${ADD}`, [LOCAL_ROW]]])));
+  const askAt = (/** @type {string} */ f, /** @type {number} */ p) => queryHierarchy(services, { file: f, side: 'head' }, p);
+  const r = await applyCallerExtras(await askAt(CALC, ADD), { extras, query: extras.query(CALC, ADD), file: CALC, pos: ADD, withTests: true, askAt });
+  assert.equal(r.stale ? -1 : r.answer.callers.length, MAX_CROSS_CHECK_ROWS + 1);
+  assert.match(String(!r.stale && r.answer.reason), /\(5 more caller\(s\) it found were not checked\)/);
+  assert.ok(new Set(read).size <= MAX_CROSS_CHECK_ROWS + 1, 'outlines read only for the rows checked');
 });

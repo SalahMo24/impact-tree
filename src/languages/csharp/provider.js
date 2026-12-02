@@ -685,8 +685,10 @@ function createCsharpProvider({
     /** @type {NonNullable<import('../types').LanguageProvider['editorCallers']>} */
     // `serverSteady`: no server state change since the probe said yes (true before any probe:
     // the harness and the tests make the extras without one).
-    editorCallers: ({ trace, repoRoot, csharpIndex }) => require('./editor-extras').createCsharpEditorExtras({
-      trace, repoRoot, serverSteady: () => readyAt === null || readyAt === serverChanges(),
+    // `loadKey`: the load the probe trusted (its count), so the load check (review S6) runs once
+    // per load; null before any probe (the harness, the tests): no check.
+    editorCallers: ({ trace, repoRoot, csharpIndex, services }) => require('./editor-extras').createCsharpEditorExtras({
+      trace, repoRoot, serverSteady: () => readyAt === null || readyAt === serverChanges(), services: services || null, loadKey: () => readyAt,
       ...(csharpIndex !== undefined ? { indexOf: async () => csharpIndex } : {}),
     }),
     // The session's syntax-index workers (./editor-extras.js `sessionIndex`), ended with the session.
