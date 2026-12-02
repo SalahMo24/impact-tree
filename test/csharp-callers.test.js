@@ -1336,3 +1336,45 @@ test('F3: no index, a failed lookup or an index row the text no longer has: no c
   const stale = await f3Answer([LOCAL_ROW, ADDS_ROW], { indexOf: async () => /** @type {any} */ (moved) });
   assert.deepEqual([stale.answer.complete, stale.answer.callers.length], [true, 2]);
 });
+
+test('F3 (review S4): a call inside an `#if`/`#elif`/`#else` region is never a miss; one outside is', () => {
+  const files = {
+    'Lib/Calc.cs': `namespace Lib;
+public static class Calc { public static int Add(int a, int b) => a + b; }
+`,
+    'App/Cond.cs': `namespace App;
+using Lib;
+public class Cond
+{
+    public void Debug()
+    {
+#if DEBUG
+        Log();
+#else
+        Calc.Add(1, 2);
+#endif
+    }
+    public void Framework()
+    {
+#if !NET8_0_OR_GREATER
+        Calc.Add(3, 4);
+#elif NET9_0
+        Calc.Add(5, 6);
+#endif
+    }
+    public void Active()
+    {
+#if NETSTANDARD2_0 || !NETSTANDARD2_0
+        Calc.Add(7, 8);
+#endif
+    }
+    public void Plain() { Calc.Add(9, 10); }
+    static void Log() { }
+}
+`,
+  };
+  const ix = createCsharpSyntacticIndex(Object.entries(files).map(([p, text]) => ({ path: p, text })), { root: ROOT, scope: 'test' });
+  const add = files['Lib/Calc.cs'].indexOf('Add(');
+  assert.deepEqual(ix.directCallersOf({ file: abs('Lib/Calc.cs'), pos: add }).map((c) => c.label), ['Cond.Plain()'],
+    'the #else branch, the #if !SYMBOL branch, the #elif branch and an active #if branch are all left out');
+});

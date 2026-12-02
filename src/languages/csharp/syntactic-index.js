@@ -123,7 +123,7 @@ const STATEMENT_START = new Set(['{', ';', '}', '(', ',', ']']);
  *   usings: Array<{ name: string, scope: Space|null }>, aliases: Map<string, Array<{ target: string, scope: Space|null }>>, statics: string[],
  *   fileTypes: Map<string, TypeRec>,
  *   parts: Array<{ start: number, end: number, type: TypeRec }>, defs: DefRec[], byPos: Map<number, DefRec>,
- *   baseCalls: Map<number, { type: TypeRec, open: number }>, ui: boolean, uses: Use[]|null }} FileRec
+ *   baseCalls: Map<number, { type: TypeRec, open: number }>, ui: boolean, uses: Use[]|null, conditional: Array<[number, number]> }} FileRec
  * @typedef {{ key: string, simple: string, arity: number, ns: string, path: string[], kind: string, parts: FileRec[], namePos: number,
  *   project: string, partial: boolean, members: Set<string>,
  *   bases: Array<{ text: string, file: FileRec, at: number, written: string }>, typeParams: Set<string>, methods: Map<string, DefRec[]>, ctors: DefRec[],
@@ -425,6 +425,26 @@ function createCsharpSyntacticIndex(sources, {
     return out;
   }
 
+  /**
+   * The spans of `text` inside any `#if` … `#endif` (the active branch too, from the `#if`
+   * line to its `#endif` line): code there is compiled or not by the configuration (`DEBUG`,
+   * a target framework), which the index does not know (review S4). A `#` line in a
+   * multi-line string counts as a directive here: a span too many, never one too few.
+   * @param {string} text @returns {Array<[number, number]>} outermost spans, in order
+   */
+  function conditionalSpans(text) {
+    if (!/#\s*if/.test(text)) return [];
+    /** @type {Array<[number, number]>} */
+    const spans = [];
+    let depth = 0;
+    let start = 0;
+    for (const m of text.matchAll(/^[ \t]*#[ \t]*(if|endif)\b[^\n]*/gm)) {
+      if (m[1] === 'if') { if (depth++ === 0) start = /** @type {number} */ (m.index); } else if (depth > 0 && --depth === 0) spans.push([start, /** @type {number} */ (m.index) + m[0].length]);
+    }
+    if (depth > 0) spans.push([start, text.length]);
+    return spans;
+  }
+
   /** @param {string} rel @param {string} text @returns {FileRec|null} */
   function parseFile(rel, text) {
     const base = path.posix.basename(rel);
@@ -453,7 +473,7 @@ function createCsharpSyntacticIndex(sources, {
     const rec = {
       rel, file: root ? path.join(root, rel) : rel, project: projectOf(rel), text: active, toks, match: matchBrackets(toks), spaces: [], usings: [], aliases: new Map(),
       statics: [], fileTypes: new Map(), parts: [], defs: [], byPos: new Map(), baseCalls: new Map(),
-      ui: uiDirs.some((d) => d === '' || rel.startsWith(`${d}/`)), uses: null,
+      ui: uiDirs.some((d) => d === '' || rel.startsWith(`${d}/`)), uses: null, conditional: conditionalSpans(active),
     };
     readNamespacesAndUsings(rec, outline);
     /** @type {(syms: any[], outer: TypeRec|null, pathSoFar: string[]) => void} */
@@ -2415,7 +2435,9 @@ function createCsharpSyntacticIndex(sources, {
    * The direct callers of the method declared at `pos` in `file` (C7 F3): its call sites the
    * index resolves to it alone, as rows. Left out: calls through an interface or a base
    * (labelled rows), calls that match several overloads of the same arity, method-group
-   * uses, and any member that is not a method. Empty when no method is declared exactly at
+   * uses, calls inside an `#if`/`#elif`/`#else` region (review S4: the server's configuration
+   * may compile that branch out, so its omission is not a miss), and any member that is not
+   * a method. Empty when no method is declared exactly at
    * `pos` (no fallback by name: a cross-check must not read another overload's calls).
    * @param {{ file: string, pos: number }} target
    * @returns {import('../types').SyntacticCaller[]}
@@ -2428,6 +2450,7 @@ function createCsharpSyntacticIndex(sources, {
     const sites = [];
     for (const { rec: r, use } of usesOf(def)) {
       if (use.kind === 'ref') continue;
+      if (r.conditional.some(([a, b]) => use.pos >= a && use.pos < b)) continue;
       const hit = resolveUse(r, use);
       if (!Array.isArray(hit) || hit.length !== 1 || hit[0] !== def) continue;
       sites.push({ rec: r, use, label: null });
