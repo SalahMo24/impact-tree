@@ -381,17 +381,30 @@ function createServerStateTracker() {
   let subscribed = false;
   /** @type {Array<() => void>} */
   let waiting = [];
+  /** @type {Array<() => void>} told on each move into "loaded" (`onLoaded`); kept for the tracker's life */
+  const loadedListeners = [];
   const tracker = {
     get state() { return state; },
     get changes() { return changes; },
     /** @param {number} s */
     note(s) {
+      const wasLoaded = state === SERVER_STATE_LOADED;
       state = s;
       changes++;
       const wake = waiting;
       waiting = [];
       for (const w of wake) w();
+      if (s === SERVER_STATE_LOADED && !wasLoaded) {
+        for (const l of loadedListeners) { try { l(); } catch { /* a listener's failure is its own */ } }
+      }
     },
+    /**
+     * Calls `listener` each time the server reports "loaded" after any other state (or as
+     * its first state): a load or reload ended. Never unsubscribed (the providers that listen
+     * live as long as the tracker).
+     * @param {() => void} listener
+     */
+    onLoaded(listener) { loadedListeners.push(listener); },
     /** @param {any} exports The C# extension's exports. */
     subscribe(exports) {
       const events = exports && exports.experimental && exports.experimental.languageServerEvents;
@@ -533,10 +546,14 @@ function firstCallable(symbols) {
  * yes is used while no state change came after it; a no is asked again) or the server reports
  * a state change after the deadline passed (a new load). A state change while the load is
  * pending within its deadline never starts another (S1 of the PR 2 fixes review).
- * @param {{ load?: () => Promise<{ ok: true } | { ok: false, reason: string }>, serverChanges?: () => number, deadlineMs?: number, clock?: import('../../engine/clock').Clock }} [options]
+ * `onServerLoaded` (the editor's: the tracker's `onLoaded`) subscribes to each load's end.
+ * @param {{ load?: () => Promise<{ ok: true } | { ok: false, reason: string }>, serverChanges?: () => number, deadlineMs?: number, clock?: import('../../engine/clock').Clock, onServerLoaded?: (fn: () => void) => void }} [options]
  * @returns {import('../types').LanguageProvider}
  */
-function createCsharpProvider({ load = () => editorCsharpLoad(), serverChanges = () => editorServerState.changes, deadlineMs = PROBE_DEADLINE_MS, clock = require('../../engine/clock').realClock } = {}) {
+function createCsharpProvider({
+  load = () => editorCsharpLoad(), serverChanges = () => editorServerState.changes, deadlineMs = PROBE_DEADLINE_MS,
+  clock = require('../../engine/clock').realClock, onServerLoaded = (/** @type {() => void} */ fn) => editorServerState.onLoaded(fn),
+} = {}) {
   // The tracker's count when the probe last answered yes; null: not trusted.
   /** @type {number|null} */
   let readyAt = null;
@@ -552,19 +569,27 @@ function createCsharpProvider({ load = () => editorCsharpLoad(), serverChanges =
    * @type {{ promise: Promise<ProbeAnswer>, deadlineAt: number, settled: ProbeAnswer|null, settledAt: number, timedOutAt: number|null }|null}
    */
   let wait = null;
-  /**
-   * @param {{ expectReload?: () => void }|undefined} services the editor's services of the analysis that
-   *   starts this load. When the load ends with a yes they are told `expectReload()`: a warm-up
-   *   that ran during the load was answered by a server still loading, so it proves nothing about
-   *   the loaded projects, and the next caller queries run cold (one at a time, the long deadline).
-   */
-  const startWait = (services) => {
+  // The editor's services of the latest analysis that reached `prepare` (owner: the session's
+  // resolver; this provider only resets them). When a C# load ends they are told
+  // `expectReload()`: a warm-up that ran during the load was answered by a server still
+  // loading, so it proves nothing about the loaded projects, and the next caller queries run
+  // cold (one at a time, the long deadline). Read when the load ends, not when it started
+  // (review N1: a settings change may have built another resolver meanwhile). The services
+  // are shared by every language, so a C# load ending also puts TypeScript or Go queries
+  // back into the cold phase for a moment (review N2): a small cost, kept for one rule.
+  /** @type {{ expectReload?: () => void }|null} */
+  let lastServices = null;
+  const serverLoaded = () => { if (lastServices && typeof lastServices.expectReload === 'function') lastServices.expectReload(); };
+  // Review S3: a reload that begins after an analysis found the probe still trusted (a
+  // checkout, a .csproj edit) ends with the tracker's "loaded", which no wait of ours follows.
+  onServerLoaded(serverLoaded);
+  const startWait = () => {
     const deadlineAt = clock.now() + deadlineMs;
     const promise = Promise.resolve().then(load)
       .catch((e) => /** @type {ProbeAnswer} */ ({ ok: false, reason: `the C# extension's server did not finish loading the projects (${e && /** @type {any} */ (e).message})` }))
       .then((r) => {
         w.settled = r; w.settledAt = serverChanges();
-        if (r.ok && services && typeof services.expectReload === 'function') services.expectReload();
+        if (r.ok) serverLoaded();
         return r;
       });
     /** @type {NonNullable<typeof wait>} */
@@ -575,10 +600,9 @@ function createCsharpProvider({ load = () => editorCsharpLoad(), serverChanges =
   /**
    * @param {AbortSignal|undefined} signal
    * @param {import('../types').PrepareContext['report']} report told when this call waits on the load
-   * @param {{ expectReload?: () => void }|undefined} services reset when a load this call starts ends
    * @returns {Promise<ProbeAnswer>}
    */
-  async function askProbe(signal, report, services) {
+  async function askProbe(signal, report) {
     let w = wait;
     if (w && w.settled) {
       // Settled while no analysis waited: a yes is used while no state change came after it.
@@ -591,7 +615,7 @@ function createCsharpProvider({ load = () => editorCsharpLoad(), serverChanges =
       // it: its own `tracker.loaded` follows the events to the next "loaded" (S1).
       w = null;
     }
-    if (!w) w = startWait(services);
+    if (!w) w = startWait();
     const pending = w;
     const timedOut = () => { if (pending.timedOutAt === null) pending.timedOutAt = serverChanges(); };
     const left = w.deadlineAt - clock.now();
@@ -612,9 +636,10 @@ function createCsharpProvider({ load = () => editorCsharpLoad(), serverChanges =
    */
   async function prepare(ctx) {
     if (!ctx.hooks.services || !ctx.hooks.makeResolver) return prepareSyntactic(ctx);
+    lastServices = /** @type {any} */ (ctx.hooks.services);
     if (!ready()) {
       readyAt = null;
-      const answer = await askProbe(ctx.signal, ctx.report, /** @type {any} */ (ctx.hooks.services));
+      const answer = await askProbe(ctx.signal, ctx.report);
       require('../../engine/cancellation').throwIfCancelled(ctx.signal);
       lastProbeNo = answer.ok ? null : answer.reason;
       if (answer.ok) readyAt = serverChanges();

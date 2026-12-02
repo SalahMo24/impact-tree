@@ -347,3 +347,42 @@ test('F2 (review S2): a warm-up whose caller query was sent during the load and 
   assert.equal(warmed, true);
   assert.equal(services.isWarm(), true);
 });
+
+test('F2 (review S3): a reload that ends with the tracker\'s "loaded" after an analysis trusted the probe resets the warm flags', async (t) => {
+  const { createServerStateTracker, SERVER_STATE_LOADED } = require('../src/languages/csharp/provider');
+  // The tracker tells its listeners on each move into "loaded", not on other states or a repeat.
+  const tracker = createServerStateTracker();
+  let told = 0;
+  tracker.onLoaded(() => { told++; });
+  tracker.note(SERVER_STATE_LOADED);
+  tracker.note(SERVER_STATE_LOADED);
+  tracker.note(2);
+  assert.equal(told, 1);
+  tracker.note(SERVER_STATE_LOADED);
+  assert.equal(told, 2);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'csharp-warm-reload-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'T.cs');
+  fs.writeFileSync(file, CSHARP_SOURCE);
+  const clock = createFakeClock();
+  const vscode = {
+    Uri: vscodeStub.Uri,
+    Position: class { constructor(line, character) { Object.assign(this, { line, character }); } },
+    commands: { executeCommand: async (name) => (name === 'vscode.prepareCallHierarchy' ? [{}] : []) },
+  };
+  const services = createVscodeServices({ vscode, repoRoot: dir, clock });
+  const editorTracker = createServerStateTracker();
+  const provider = createCsharpProvider({ load: async () => ({ ok: true }), serverChanges: () => editorTracker.changes, onServerLoaded: (fn) => editorTracker.onLoaded(fn), clock });
+  const ctx = { repo: dir, files: [], baseTexts: new Map(), headTexts: new Map(), changedRanges: {}, deletions: {}, warnings: [], unanalysable: new Map(), notAnalysedFiles: new Map(), report: () => {}, hooks: { services, makeResolver: () => ({}) }, unit: { component: 'pull request', projectRoot: '' }, syntacticSources: [] };
+  await provider.prepare(ctx);
+  // A checkout: the session resets the services; the next analysis starts before the
+  // tracker counted the reload, so the probe is still trusted and no wait starts.
+  services.expectReload();
+  await provider.prepare({ ...ctx, warnings: [] });
+  assert.equal(await services.warmUp({ file, side: 'head' }, WARM_AT), true, 'warmed while Roslyn reloads');
+  editorTracker.note(2);
+  assert.equal(services.isWarm(), true, 'a non-loaded state does not reset');
+  editorTracker.note(SERVER_STATE_LOADED);
+  assert.equal(services.isWarm(), false, 'the reload ended: the next caller queries run cold');
+});
