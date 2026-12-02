@@ -212,13 +212,37 @@ test('F1: a retry that gives up leaves the failed search flagged and counted', (
   const wait = env.holds.warmUp.next();
   await env.refresh();
   await wait.reached;
+  // Review S1: while the retry is pending the search is "retrying", not failed.
+  const [before] = await env.changeRows();
+  assert.equal(before.finding.callerRetryPending, true);
+  assert.deepEqual([classifyRowVerdict(before).level, classifyRowVerdict(before).text], [3, 'callers unknown']);
+  assert.match(classifyRowVerdict(before).sentence, /asked again once the server answers/);
+  assert.doesNotMatch(classifyRowVerdict(before).sentence, /TypeScript/);
+  assert.equal(needsAttention(before), false);
+  assert.match(env.view().message, /nothing needs attention/);
   wait.release(false);
   await until(() => env.seen.log.some((m) => /did not answer within .* press Refresh/.test(m)), 'it gave up');
   const [row] = await env.changeRows();
   assert.equal(row.finding.callersSearchFailed, true);
+  assert.equal('callerRetryPending' in row.finding, false, 'the retry gave up');
   assert.deepEqual([classifyRowVerdict(row).level, classifyRowVerdict(row).text], [1, 'caller search failed']);
+  assert.match(classifyRowVerdict(row).sentence, /no retry got an answer/);
   assert.equal(needsAttention(row), true);
-  assert.match(env.view().message, /1 needs attention/);
+  await until(() => /1 needs attention/.test(env.view().message), 'the view is drawn again');
+}));
+
+test('F1 (review S1): once the retry has run, the result it replaced has no search left "retrying"', () => withEnv(async (env) => {
+  const file = path.join(env.dir, 'a.ts');
+  env.hooks.localResult = (o) => localResult(o, { findings: [bodyOnly(timedOut('slow', file))] });
+  const wait = env.holds.warmUp.next();
+  await env.refresh();
+  await wait.reached;
+  const [before] = await env.changeRows();
+  const shown = before.finding;
+  assert.equal(shown.callerRetryPending, true);
+  wait.release(true);
+  await until(() => env.seen.log.some((m) => m.includes('caller retry: 0 search(es)') || m.includes('caller retry: 1 search(es)')), 'the retry ran');
+  assert.equal('callerRetryPending' in shown, false, 'the replaced result is not left retrying either');
 }));
 
 test('F1: a retry that answers clears the flag; nothing needs attention', () => withEnv(async (env) => {
@@ -227,7 +251,9 @@ test('F1: a retry that answers clears the flag; nothing needs attention', () => 
   const wait = env.holds.warmUp.next();
   await env.refresh();
   await wait.reached;
-  assert.equal((await env.changeRows())[0].finding.callersSearchFailed, true, 'flagged before the retry');
+  const [pending] = await env.changeRows();
+  assert.equal(pending.finding.callersSearchFailed, true, 'the engine flags it');
+  assert.equal(classifyRowVerdict(pending).level, 3, 'but it is retrying, not failed (review S1)');
   wait.release(true);
   await until(() => env.seen.log.some((m) => m.includes('caller retry: 0 search(es)')), 'the retry finished');
   const [row] = await env.changeRows();

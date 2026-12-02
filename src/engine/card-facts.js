@@ -18,6 +18,7 @@
 // of call sites), which is injectable.
 
 const { makeEnv, impactOf, nameOf, seamsOf, hunkFor, callsFor } = require('./card-env');
+const { callerSearchFailedNow } = require('./caller-contract');
 
 /** A member as id, name, file and kinds only: the smallest form. @param {import('./card-env').CardEnv} env @param {string} id */
 const shortRow = (env, id) => {
@@ -91,8 +92,10 @@ function memberFacts(env, id, callerCap, diffs) {
       tests: callers.filter((r) => r.test).length,
       complete: c.callersComplete === true,
       ...(c.callersComplete === true ? {} : { reason: one(c.callersIncompleteReason || 'callers may be missing') }),
-      // The search itself failed and found nothing (C7 F1): not evidence of no callers.
-      ...(c.callersSearchFailed === true ? { searchFailed: true } : {}),
+      // The search itself failed and found nothing (C7 F1): not evidence of no callers. While
+      // the editor's caller retry is still to ask, it is `retryPending` instead (review S1).
+      ...(callerSearchFailedNow(c) ? { searchFailed: true } : {}),
+      ...(c.callersSearchFailed === true && c.callerRetryPending === true ? { retryPending: true } : {}),
       list: callers.slice(0, callerCap).map((r) => `${one(r.x.label, 80)} ${one(env.rel(r.x.file), 200)}:${env.lineAt(r.x.file, r.x.pos) ?? '?'} ${r.state}${r.test ? ' (test)' : ''}`),
     },
     tests: c.testState || null,

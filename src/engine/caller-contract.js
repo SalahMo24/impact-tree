@@ -80,7 +80,8 @@
 /**
  * Whether a caller search failed and found no caller (C7 F1): the answer is `unknown` with
  * no caller, and either the resolver threw (`threw`), the server did not answer in time or
- * was still loading (`retryable`: after the editor's one caller retry, still unanswered),
+ * was still loading (`retryable`; in the editor it counts once its one caller retry gave
+ * up or was skipped: `callerSearchFailedNow`),
  * or the language marked the empty answer as possibly hiding a failed query
  * (`emptyMayHideFailure`). An unknown answer for any other reason (a value use, a DI
  * construction, a property, a syntax-only scope, not computed) is not a failed search, and
@@ -94,4 +95,15 @@ function searchFailedWithoutCallers(cs, { threw = false } = {}) {
   return threw || cs.retryable === true || cs.emptyMayHideFailure === true;
 }
 
-module.exports = { searchFailedWithoutCallers };
+/**
+ * Whether a change's caller search counts as failed now (review S1): the engine's
+ * `callersSearchFailed`, unless the editor's one caller retry is still to ask it again
+ * (`callerRetryPending`, set by the session until the retry gives up, is skipped or
+ * answers). Where there is no retry (the CLI, the PR preview) the engine's flag is final.
+ * Every reader (the tree's verdict, card facts, MCP) goes through this.
+ * @param {{ callersSearchFailed?: boolean, callerRetryPending?: boolean }} change
+ * @returns {boolean}
+ */
+const callerSearchFailedNow = (change) => change.callersSearchFailed === true && change.callerRetryPending !== true;
+
+module.exports = { searchFailedWithoutCallers, callerSearchFailedNow };

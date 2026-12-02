@@ -758,6 +758,9 @@ function createSession(vscode, { log: logToChannel, review, checkpoint, indexing
       signal: run.signal,
     }).finally(() => stopServerWait());
     throwIfCancelled(run.signal);
+    // Review S1: a search the caller retry will ask again is "retrying", not failed, until the
+    // retry gives up or is skipped (`endCallerRetry`). A retry run's own answers are final.
+    if (!retry) for (const c of result.allChanged) if (c.callersRetryable) c.callerRetryPending = true;
     result.moduleCallers?.complete?.();
     const expansionResolver = withModuleCallers(session.resolver, result.moduleCallers);
     if (!completeAnalysisRun(run, { result, repo, expansionResolver })) return;
@@ -809,21 +812,39 @@ function createSession(vscode, { log: logToChannel, review, checkpoint, indexing
     const timer = clock.setInterval(tick, indexingTickMs);
     let ready = false;
     try {
-      ready = await session.resolver.warmUp(target.file, target.namePos, { timeoutMs: callerRetryWaitMs });
-    } catch (e) {
-      log(`caller retry: waiting for the language server failed: ${e && e.message}`);
+      try {
+        ready = await session.resolver.warmUp(target.file, target.namePos, { timeoutMs: callerRetryWaitMs });
+      } catch (e) {
+        log(`caller retry: waiting for the language server failed: ${e && e.message}`);
+      } finally {
+        clock.clearInterval(timer);
+        if (indexing.run === token) setIndexing(token, null);
+      }
+      await ended;
+      if (!stillShown() || lifecycle.run) return;
+      if (!ready) {
+        log(`caller retry: the language server did not answer within ${Math.round(callerRetryWaitMs / 1000)} s — press Refresh to try again`);
+        return;
+      }
+      log(`caller retry: the language server answers now; asking ${searches} again`);
+      await analyseLocally(source, mode, { retry: true });
     } finally {
-      clock.clearInterval(timer);
-      if (indexing.run === token) setIndexing(token, null);
+      endCallerRetry(result);
     }
-    await ended;
-    if (!stillShown() || lifecycle.run) return;
-    if (!ready) {
-      log(`caller retry: the language server did not answer within ${Math.round(callerRetryWaitMs / 1000)} s — press Refresh to try again`);
-      return;
-    }
-    log(`caller retry: the language server answers now; asking ${searches} again`);
-    await analyseLocally(source, mode, { retry: true });
+  }
+
+  /**
+   * The caller retry for `result` gave up, was skipped or ran (review S1): its searches are
+   * no longer "retrying". A result still shown (the retry gave up, was skipped or failed)
+   * is drawn again, so its failed searches now count as needing attention; a result the
+   * retry replaced is not shown. Never throws.
+   * @param {any} result
+   * @returns {void}
+   */
+  function endCallerRetry(result) {
+    let changed = false;
+    for (const c of result.allChanged) if (c.callerRetryPending) { delete c.callerRetryPending; changed = true; }
+    if (changed && !disposed() && session.state && session.state.result === result) session.provider?.refresh();
   }
 
   // Runs a local analysis of `source` in `mode`; never rejects.

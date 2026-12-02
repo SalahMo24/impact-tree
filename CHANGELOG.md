@@ -4,11 +4,13 @@
 
 - **A failed caller search needs attention**, in every language. When the search for a
   changed function's callers failed and found none (the language server errored, did not
-  answer in time even after the retry, or, for C#, gave an empty answer that can hide a
-  failed query), the row now reads "caller search failed", is drawn amber and counts toward
-  "needs attention", so the summary no longer says "nothing needs attention" over it. A
-  retry that answers clears it. Other unknown answers (a function passed as a value, a
-  DI-built class, a property, a syntax-only search) stay as they were.
+  answer in time and the editor's one retry gave up or was skipped, or, for C#, gave an empty
+  answer while the syntax index sees a call), the row now reads "caller search failed", is
+  drawn amber and counts toward "needs attention", so the summary no longer says "nothing
+  needs attention" over it. While the retry is still waiting the row stays "callers unknown";
+  a retry that answers clears it. Other unknown answers (a function passed as a value, a
+  DI-built class, a property, a syntax-only search, a C# override or controller action with
+  no call in the repository) stay as they were.
 
 ## 1.0.6 — 2026-11-17
 

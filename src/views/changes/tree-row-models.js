@@ -3,6 +3,7 @@
 const path = require('path');
 const { classifyCallerUpdateState } = require('../../engine/call-sites');
 const { viewStateOf } = require('./view-state');
+const { callerSearchFailedNow } = require('../../engine/caller-contract');
 const { MODE_LABELS, modeLabel } = require('../../engine/mode-labels');
 
 // Row models for the change tree: plain objects describing each row, built from an
@@ -118,9 +119,11 @@ function describeUnknownCallers(change) {
   if (typeof reason === 'string' && reason.startsWith('used in ')) return `it is ${reason}`;
   // A provider deadline or a server still loading: say what happened, not the command name.
   if (typeof reason === 'string' && /timed out|not ready|outstanding requests/.test(reason)) {
-    return change.callersRetryable === false
-      ? 'the language server did not answer in time'
-      : 'the language server did not answer in time (it is retried once TypeScript has loaded; Refresh asks again)';
+    // Review S1: say what the editor's one retry did, never which server (C# is not TypeScript).
+    if (change.callersRetryable !== true) return 'the language server did not answer in time';
+    return change.callerRetryPending === true
+      ? 'the language server did not answer in time (it is asked again once the server answers)'
+      : 'the language server did not answer in time, and no retry got an answer (Refresh asks again)';
   }
   return reason ? `the search reported "${reason}"` : 'the search did not say why';
 }
@@ -164,7 +167,8 @@ function classifyRiskyVerdict(change, risky) {
 
 /**
  * The verdict of a change whose signature and throws did not change: level 1 when its caller
- * search failed and found nothing (`callersSearchFailed`, C7 F1), 3 when it reaches callers
+ * search failed and found nothing (`callerSearchFailedNow`, C7 F1: not while the editor's
+ * caller retry is still to ask), 3 when it reaches callers
  * or they are unknown for another reason, 4 when nothing calls it.
  * @param {any} change
  * @returns {Verdict}
@@ -174,7 +178,7 @@ function classifyBodyOnlyVerdict(change) {
   const n = callers.length;
   const mayBeMissing = change.callersComplete === false;
   // A failed search is not a quiet "unknown": nothing says the callers still work.
-  if (change.callersSearchFailed === true && n === 0) {
+  if (callerSearchFailedNow(change) && n === 0) {
     return { level: 1, text: 'caller search failed', unknown: true,
       sentence: `Only the body changed, but the search for its callers failed: ${describeUnknownCallers(change)}. Refresh to search again, or check its callers by hand.` };
   }

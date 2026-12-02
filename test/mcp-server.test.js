@@ -864,3 +864,18 @@ test('WORKSPACE_FOLDER_PATHS: the window\'s one repository wins over guessing am
   await assert.rejects(findRepoFor({ cwd: '/', sdk: null, toplevel, editorRepos: editors, workspaceFolders: '/w/web:/w/api' }),
     (e) => e instanceof ToolError && /editor window has several git repositories; call select_repository .*\/w\/api, \/w\/web/.test(e.message));
 });
+
+test('get_change (C7 F1, review S1): `searchFailed` only when true and no caller retry is pending; while one is, `retryPending`', async () => {
+  const f = fakeContext();
+  const run = /** @type {any} */ (f.ctx.result.allChanged[1]);
+  const ask = async () => /** @type {any} */ (await createImpactTools(f.ctx).call('get_change', { id: f.ids[1] }));
+  const plain = await ask();
+  assert.equal('searchFailed' in plain, false);
+  assert.equal('retryPending' in plain, false);
+  Object.assign(run, { callersSearchFailed: true, callerRetryPending: true });
+  const pending = await ask();
+  assert.deepEqual([pending.searchFailed, pending.retryPending], [undefined, true]);
+  delete run.callerRetryPending;
+  const failed = await ask();
+  assert.deepEqual([failed.searchFailed, failed.retryPending], [true, undefined]);
+});
