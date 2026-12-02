@@ -1002,6 +1002,15 @@ function createTreeProvider(vscode, {
       const state = shownState();
       return Boolean(state && state.result.tierA);
     },
+    /**
+     * Review S7: short markers for languages whose whole answer set is in doubt, for the
+     * host row (`incompleteLanguageMarkers`). Empty while no result is shown.
+     * @returns {string[]}
+     */
+    languageMarkers() {
+      const state = shownState();
+      return state ? reviewTree.incompleteLanguageMarkers(state.result) : [];
+    },
     /** @returns {import('./review-tree-model').ReviewFilter} */
     getFilter: () => filter,
     /** @returns {boolean} Whether the shown review has cards the By card order can draw. */

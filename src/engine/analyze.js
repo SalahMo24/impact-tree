@@ -423,7 +423,7 @@ async function analyze(repo, opts = {}) {
   const answerNotices = new Map();
   // Review S6: per language id, a reason one of its answers said holds for all of them
   // (`CallerState.languageWide`) and that answer's notice; applied after callers resolve.
-  /** @type {Map<string, { reason: string, notice: string }>} */
+  /** @type {Map<string, { reason: string, notice: string, name: string }>} */
   const languageWide = new Map();
   const depth = validateReachDepth(opts.depth, warnings);
   const concurrency = validateConcurrency(opts.concurrency, warnings);
@@ -573,7 +573,7 @@ async function analyze(repo, opts = {}) {
         if (!c.callersComplete && typeof cs.notice === 'string') answerNotices.set(cs.notice, (answerNotices.get(cs.notice) || 0) + 1);
         if (!c.callersComplete && typeof cs.notice === 'string' && typeof cs.languageWide === 'string') {
           const lang = languageFor(c.relPath || relOf(c.file));
-          if (lang && !languageWide.has(lang.id)) languageWide.set(lang.id, { reason: cs.languageWide, notice: cs.notice });
+          if (lang && !languageWide.has(lang.id)) languageWide.set(lang.id, { reason: cs.languageWide, notice: cs.notice, name: lang.displayName || lang.id });
         }
         c.callers = cs.callers;
         for (const x of cs.callers) {
@@ -773,6 +773,9 @@ async function analyze(repo, opts = {}) {
       testUnknown: all.filter((c) => c.testState === 'unknown'),
       testReachComputed: all.length === 0 || all.some((c) => c.testState !== 'not-computed'),
       unknownCallers: all.filter((c) => c.callerState === 'unknown'),
+      // Review S7: languages whose every answer is in doubt (`languageWide`), for a visible
+      // marker; present only when there is one, so other results keep their shape.
+      ...(languageWide.size ? { incompleteLanguages: [...languageWide.values()].map((w) => ({ name: w.name, reason: w.reason })) } : {}),
     };
     // Live objects a language hands the environment (TypeScript's `moduleCallers`, which
     // the editor's lazy expansions add). Not enumerable: not part of the JSON result.
