@@ -239,6 +239,14 @@ test('the editor resolver: both scopes share one hierarchy query; only tests cal
   resolver.expectReload();
   await resolver.incomingWithStatus(a, NAME, true);
   assert.equal(sent.incoming, 3, 'answers from before a reload are not served');
+  // A caller retry run asks for references again: a list given while a project loaded may be partial.
+  const refs = () => resolver.services.references({ file: a, side: 'head' }, NAME);
+  const before = sent.references;
+  await refs(); await refs();
+  assert.equal(sent.references, before + 1);
+  resolver.beginRetry();
+  await refs();
+  assert.equal(sent.references, before + 2, 'a retry run asks again');
 });
 
 // N3: a function a hook returns, from the server's flat reference lists (one location can

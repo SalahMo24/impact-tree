@@ -228,7 +228,7 @@ function localRevisions(repo, result, git) {
   // multi-megabyte lockfile. Owner, invalidation and disposal as for `lastHead`; key:
   // repository-relative path. An entry is used only while the file's stat is unchanged,
   // so an edit unticks the file at once, as without the cache. A file that cannot be
-  // stat'd is read every time.
+  // stat'd or read is read again every time.
   /** @type {Map<string, { size: number, mtimeMs: number, headHash: string }>} */
   const headHashes = new Map();
   const headHashOf = (rel) => {
@@ -236,8 +236,10 @@ function localRevisions(repo, result, git) {
     try { st = fs.statSync(path.join(repo, rel)); } catch { st = null; }
     const known = headHashes.get(rel);
     if (st && known && known.size === st.size && known.mtimeMs === st.mtimeMs) return known.headHash;
-    const headHash = hash(readHead(rel));
-    if (st) headHashes.set(rel, { size: st.size, mtimeMs: st.mtimeMs, headHash });
+    const text = readHead(rel);
+    const headHash = hash(text);
+    // A read that failed after the stat (deleted, locked) is not kept as the file's hash.
+    if (st && text !== null) headHashes.set(rel, { size: st.size, mtimeMs: st.mtimeMs, headHash });
     else headHashes.delete(rel);
     return headHash;
   };

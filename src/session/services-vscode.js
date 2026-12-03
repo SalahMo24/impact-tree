@@ -300,7 +300,8 @@ function createVscodeServices({
   // empty list is dropped when it settles. Bound: MAX_CACHED_REFERENCES entries; past it
   // queries are asked without being kept. Reset: beginAnalysis() and expectReload().
   // Callers get a copy of the list.
-  // A retry run (session.js, `retry`) does not begin an analysis: its kept answers stand.
+  // A caller retry run drops them too (`forgetReferences()`, called by the resolver's
+  // `beginRetry()`): a list given while a project loaded may be partial.
   /** @type {Map<string, { asked: Promise<import('../languages/types').ServerLocation[]|null>, warm: boolean, settled: boolean }>} */
   const referencesAsked = new Map();
   if (scratchDir) {

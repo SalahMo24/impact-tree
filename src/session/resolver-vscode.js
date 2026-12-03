@@ -149,7 +149,6 @@ function createVscodeResolver({
     return asked;
   }
 
-
   // `complete: false` means the query did not finish or cannot list every caller, so
   // `callers` may be missing some or all of them. Complete answers are cached, and
   // incomplete ones only when their reason is lasting (S8), so asking again can still
@@ -268,7 +267,11 @@ function createVscodeResolver({
     isWarm: () => services.isWarm(),
     /**
      * The server is about to reload its projects (the worktree moved under it, as a
-     * checkout does): treat it as cold until a caller query answers again.
+     * checkout does): treat it as cold until a caller query answers again. The server's
+     * own answers (call hierarchies, references) are dropped; the caller answers built from
+     * them (`cache`, `queryStates`) stay until `clear()`, which the session calls when the
+     * analysis after the reload starts. Clearing them here would not end the analysis, so
+     * a query still running could store its pre-reload answer again.
      */
     expectReload() {
       // Answers from before the reload describe the projects the server is about to drop.
@@ -315,6 +318,8 @@ function createVscodeResolver({
      */
     beginRetry() {
       hierarchies.clear();
+      // The same holds for reference lists: one given while a project loaded may be partial.
+      services.forgetReferences();
       // A language's run-wide evidence (C#: a recorded miss, review FP5) is the retry's own.
       for (const extras of extrasByLanguage.values()) if (extras.beginRetry) extras.beginRetry();
     },
