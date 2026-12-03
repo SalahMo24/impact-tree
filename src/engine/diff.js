@@ -16,8 +16,15 @@ const DIFF_FLAGS = ['--no-ext-diff', '--no-textconv', '--no-color', '--inter-hun
 // -M turns a move into R<score>\told\tnew instead of delete + add. -z so a path with a
 // tab, newline or quote in it survives intact.
 function changedFiles(git, baseSha, headRev, pathspec) {
-  const args = [...PLAIN, 'diff', ...DIFF_FLAGS, '-M', '--name-status', '-z', baseSha, ...(headRev ? [headRev] : []), '--'];
-  const out = git.raw([...args, ...(pathspec ? [pathspec] : [])]);
+  return parseNameStatus(git.raw(nameStatusArgs(baseSha, headRev, pathspec)));
+}
+/** As `changedFiles`, with git off the caller's thread. */
+async function changedFilesAsync(git, baseSha, headRev, pathspec) {
+  return parseNameStatus(await git.async.raw(nameStatusArgs(baseSha, headRev, pathspec)));
+}
+const nameStatusArgs = (baseSha, headRev, pathspec) => [...PLAIN, 'diff', ...DIFF_FLAGS, '-M', '--name-status', '-z', baseSha, ...(headRev ? [headRev] : []), '--', ...(pathspec ? [pathspec] : [])];
+/** `git diff --name-status -z -M` output as changed files. @param {string} out */
+function parseNameStatus(out) {
   const tok = out.split('\0');
   if (tok.length && tok[tok.length - 1] === '') tok.pop();
   const files = [];
@@ -98,7 +105,14 @@ const hunkDiffArgs = (baseSha, headRev) => [...PLAIN, 'diff', ...DIFF_FLAGS, '-M
 // `changesOut` is given, each file's hunk headers are added to it as
 // `{ oldStart, oldCount, newStart, newCount }` (see engine/diff-lines.js).
 function allHunks(git, baseSha, headRev, pathspecs, deletionsOut, changesOut) {
-  const out = git.raw([...hunkDiffArgs(baseSha, headRev), ...(pathspecs || [])]);
+  return parseHunks(git.raw([...hunkDiffArgs(baseSha, headRev), ...(pathspecs || [])]), deletionsOut, changesOut);
+}
+/** As `allHunks`, with git off the caller's thread. */
+async function allHunksAsync(git, baseSha, headRev, pathspecs, deletionsOut, changesOut) {
+  return parseHunks(await git.async.raw([...hunkDiffArgs(baseSha, headRev), ...(pathspecs || [])]), deletionsOut, changesOut);
+}
+/** A `--unified=0` diff's hunks by new-side path (see `allHunks`). @param {string} out */
+function parseHunks(out, deletionsOut, changesOut) {
   const byPath = {};
   let cur = null;
   // Body lines are skipped by count, not by content: an added line reading `++ x`
@@ -200,6 +214,7 @@ const projectLabel = (root) => (root === '' ? '(root)' : root);
 const INFERRED_PROJECT = '(inferred)';
 
 module.exports = {
+  changedFilesAsync, allHunksAsync,
   changedFiles, worktreeFiles, projectConfigIn, INFERRED_PROJECT, hunks, allHunks, hunkDiffArgs, rangeOfHeader, wholeFileRange,
   isTestPath, isTestFile, isSourcePath, SOURCE_EXT,
   projectRootOf, clearProjectCache, projectLabel, rel: (repo, f) => path.relative(repo, f),
