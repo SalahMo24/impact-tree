@@ -79,7 +79,10 @@ const pull = (n) => ({ number: n, headRef: `head${n}`, baseRef: `base${n}`, titl
 const localResult = (request = {}, { baseRef = 'main', findings = [] } = {}) => ({
   mode: request.mode || 'pr', requestedMode: request.mode || 'pr', base: { ref: baseRef, sha: 'HEAD' }, changedFileCount: 0,
   findings, warnings: [], allChanged: findings, components: [], changedPaths: [], otherFiles: [], deleted: [],
-  untested: [], unanalysable: [], changedRanges: {}, testReachComputed: request.deferTestReach === false });
+  untested: [], unanalysable: [], changedRanges: {}, testReachComputed: request.deferTestReach === false,
+  // The changed files, as `analyze()` lists them: the warm-up takes its target from them.
+  // A finding's `relPath` (its file's name: the fixtures' files sit at the repository root).
+  fileStatus: Object.fromEntries(findings.map((f) => [f.relPath, 'modified'])) });
 // A changed symbol whose signature changed, so it is listed under Findings.
 const finding = (label, file, namePos) => ({ label, file, namePos, relPath: path.basename(file), startLine: 1,
   kinds: [{ id: 'signature' }], staleCallers: 0, callerState: 'resolved', score: 1, callers: [], stale: [] });

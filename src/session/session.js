@@ -525,19 +525,50 @@ function createSession(vscode, { log: logToChannel, review, checkpoint, indexing
     }
   }
 
-  // Returns the review key, or null without review state.
-  function configureLocalReview(source, repo, result, base) {
-    if (!review) return null;
-    const { makeGit } = require('../engine/git');
+  /**
+   * What every review configuration of one local run shares, each asked of git once and off
+   * the extension host's thread: the checked-out branch (part of the review key) and the
+   * base side's blob ids (whole-file rows' identities). Owner: one `analyseLocalRun`.
+   * @param {string} repo
+   */
+  function localRunFacts(repo) {
+    const git = require('../engine/git').makeGit(repo, { objectDirs: getObjectDirs() });
+    /** @type {Promise<string>|null} */
+    let branch = null;
+    /** @type {Map<string, Promise<Map<string, string|null>>>} */
+    const blobs = new Map();
+    return {
+      git,
+      branch: () => (branch ??= git.async.currentBranch()),
+      /** @param {any} result */
+      baseBlobs: (result) => {
+        const { baseBlobPaths } = require('./review-identity');
+        const paths = baseBlobPaths(result);
+        const key = `${result.base.sha}\0${paths.join('\0')}`;
+        // A failed read leaves the rows to read their blob ids themselves (`localRevisions`).
+        if (!blobs.has(key)) blobs.set(key, git.async.blobIds(result.base.sha, paths).catch(() => null));
+        return /** @type {Promise<Map<string, string|null>>} */ (blobs.get(key));
+      },
+    };
+  }
+
+  // Reads what the review needs from git, then returns a function that configures it and
+  // returns the review key (null without review state). The caller applies it in the same
+  // turn as it publishes the result, so no render shows the result with the previous review.
+  async function prepareLocalReview(source, repo, result, base, facts = localRunFacts(repo)) {
+    if (!review) return () => null;
     const { createReviewIdentity, localRevisions } = require('./review-identity');
     // A review without TypeScript or JavaScript files does not load the compiler here; the
     // identity loads it only if a row ever needs it.
     const { loadTypeScriptIfUsed } = require('../languages/typescript/load');
     const ts = loadTypeScriptIfUsed(repo, Object.keys(result.fileStatus || {}));
-    const identity = createReviewIdentity(ts, repo, localRevisions(repo, result, makeGit(repo, { objectDirs: getObjectDirs() })));
-    const { key, replaces, branch } = reviewKeys(source, repo, result, base);
-    review.configure(key, identity, { migrateFrom: replaces, branch });
-    return key;
+    const [baseBlobs, checkedOut] = await Promise.all([facts.baseBlobs(result), source.kind === 'checkout' ? null : facts.branch()]);
+    return () => {
+      const identity = createReviewIdentity(ts, repo, localRevisions(repo, result, facts.git, { baseBlobs }));
+      const { key, replaces, branch } = reviewKeys(source, repo, result, base, checkedOut);
+      review.configure(key, identity, { migrateFrom: replaces, branch });
+      return key;
+    };
   }
 
   // Which review the result belongs to, and the key it replaces. A checked-out PR is
@@ -548,11 +579,11 @@ function createSession(vscode, { log: logToChannel, review, checkpoint, indexing
   // the head commit as well, and before that on `HEAD` (every checked-out PR alike) with
   // the effective mode; `replaces` lists those keys, best first, for review.configure to
   // copy ticks from the first time the new key loads.
-  function reviewKeys(source, repo, result, base) {
+  function reviewKeys(source, repo, result, base, checkedOut) {
     const key = (who, mode) => `v2:${repo}:${who}:${mode}:${base}`;
     const who = source.kind === 'checkout'
       ? `pr-checkout:${source.pr.number}`
-      : require('../engine/git').makeGit(repo).currentBranch();
+      : checkedOut;
     const current = key(who, result.requestedMode);
     const replaced = source.kind === 'checkout'
       ? [key(`${who}@${source.sha}`, result.requestedMode), key('HEAD', result.mode)]
@@ -608,6 +639,7 @@ function createSession(vscode, { log: logToChannel, review, checkpoint, indexing
     if (!session.isIndexing()) return untilCancelled(run.signal, ready);
     const since = clock.now();
     let timer = null;
+    let serverChanged = { dispose() {} };
     try {
       return await vscode.window.withProgress(
         { location: vscode.ProgressLocation.Window, title: 'Impact Tree' },
@@ -624,10 +656,12 @@ function createSession(vscode, { log: logToChannel, review, checkpoint, indexing
           };
           tick();
           timer = clock.setInterval(tick, indexingTickMs);
+          serverChanged = session.onDidChangeIndexingServer(tick);
           return untilCancelled(run.signal, ready);
         });
     } finally {
       clock.clearInterval(timer);
+      serverChanged.dispose();
       if (indexing.run === run) setIndexing(run, null);
     }
   }
@@ -690,9 +724,10 @@ function createSession(vscode, { log: logToChannel, review, checkpoint, indexing
     // An empty setting is the remote's default branch, named here: the name is part of the
     // review key, so a repository whose default is `main` keeps the key (and ticks) it had
     // when the setting defaulted to `main`.
-    const { makeGit, remoteDefaultBranch } = require('../engine/git');
+    const { makeGit, remoteDefaultBranchAsync } = require('../engine/git');
     const base = source.kind === 'checkout' ? source.pr.baseRef
-      : (cfg.get('baseBranch', '') || remoteDefaultBranch(makeGit(repo), baseRemote.name) || 'main');
+      : (cfg.get('baseBranch', '') || (await remoteDefaultBranchAsync(makeGit(repo), baseRemote.name)) || 'main');
+    const facts = localRunFacts(repo);
     if (!retry) {
       session.resolver.clear();
       session.localResolver = null;
@@ -710,18 +745,22 @@ function createSession(vscode, { log: logToChannel, review, checkpoint, indexing
     // finishes in the server and its answer is dropped with the cancelled run.
     const result = await analyze(repo, {
       onPrepared: retry ? undefined : async (pending) => {
+        const configure = await prepareLocalReview(source, repo, pending, base, facts);
         if (!completeAnalysisRun(run, { result: pending, repo, expansionResolver: null })) return;
-        configureLocalReview(source, repo, pending, base);
+        configure();
         session.provider.refresh();
         log(`changed files ready in ${clock.now() - tStart}ms; caller analysis continues`);
-        if (pending.allChanged.length) await untilReady(run, session.ensureReady(progress));
+        // The warm-up's target comes from this result's files, so it starts without asking git.
+        const changed = Object.entries(pending.fileStatus || {}).filter(([, st]) => st !== 'deleted').map(([p]) => p);
+        if (pending.allChanged.length) await untilReady(run, session.ensureReady(progress, changed.length ? changed : undefined));
       },
       // The findings with their callers, before the entry-point walk the cards need: the
       // reviewer reads them while it runs. The expansion resolver follows with the result.
       onResolved: retry ? undefined : async (resolved) => {
         // `entryPointsPending` marks it as this run's own, so the view shows it although the run is busy.
+        const configure = await prepareLocalReview(source, repo, resolved, base, facts);
         if (!completeAnalysisRun(run, { result: resolved, repo, expansionResolver: null, viewExtras: { entryPointsPending: true } })) return;
-        configureLocalReview(source, repo, resolved, base);
+        configure();
         session.provider.refresh();
         log(`callers resolved in ${clock.now() - tStart}ms; the entry-point search for the cards continues`);
       },
@@ -763,10 +802,12 @@ function createSession(vscode, { log: logToChannel, review, checkpoint, indexing
     if (!retry) for (const c of result.allChanged) if (c.callersRetryable) c.callerRetryPending = true;
     result.moduleCallers?.complete?.();
     const expansionResolver = withModuleCallers(session.resolver, result.moduleCallers);
+    const configure = await prepareLocalReview(source, repo, result, base, facts);
+    throwIfCancelled(run.signal);
     if (!completeAnalysisRun(run, { result, repo, expansionResolver })) return;
     logLocalRun(result, repo, tStart);
     if (!retry) telemetry.event('analysis.finished', analysisFinishedProps(result, { source: source.kind, durationMs: clock.now() - tStart }));
-    const reviewKey = configureLocalReview(source, repo, result, base);
+    const reviewKey = configure();
     if (!retry && reviewKey) onReviewFinished(reviewKey);
     const stale = result.findings.reduce((n, f) => n + f.staleCallers, 0);
     vscode.window.setStatusBarMessage(
@@ -1011,11 +1052,12 @@ function createSession(vscode, { log: logToChannel, review, checkpoint, indexing
     prewarmInBackground, dispose, treeResolver, onDidChangeAnalysis,
     onDidChangeCards, publishCards,
   });
-  const { ensureReady, ensureResolver, isIndexing, indexingServer } = createReadiness(vscode, session, { log, getScratchDir, clock });
+  const { ensureReady, ensureResolver, isIndexing, indexingServer, onDidChangeIndexingServer } = createReadiness(vscode, session, { log, getScratchDir, clock });
   session.ensureReady = ensureReady;
   session.ensureResolver = ensureResolver;
   session.isIndexing = isIndexing;
   session.indexingServer = indexingServer;
+  session.onDidChangeIndexingServer = onDidChangeIndexingServer;
   return session;
 }
 

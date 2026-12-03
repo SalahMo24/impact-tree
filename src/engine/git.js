@@ -1,11 +1,56 @@
 'use strict';
 const path = require('path');
-const { execFileSync, execFile } = require('child_process');
+const { execFileSync, execFile, spawn } = require('child_process');
 
 // A fetch can wait on the network or on a credential prompt nobody will ever answer.
 // Run it off the extension host's thread, with a deadline and prompts disabled.
 const FETCH_ENV = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: process.env.GIT_ASKPASS || '' };
 const DEFAULT_FETCH_TIMEOUT_MS = 60000;
+
+// Shared by each command's synchronous and asynchronous form, so the two cannot drift.
+// Paths git's batch protocol can carry (no newline), each once; the others go one by one.
+const batchablePaths = (relPaths) => [...new Set(relPaths)].filter((p) => !/[\n\r]/.test(p));
+/** `git cat-file --batch` output, for `paths` in order: Map(path -> text | null). */
+function parseCatFileBatch(buf, paths, out) {
+  let at = 0;
+  for (const p of paths) {
+    const nl = buf.indexOf(10, at);
+    if (nl === -1) { out.set(p, null); continue; }
+    const header = buf.toString('utf8', at, nl);
+    at = nl + 1;
+    const m = /^[0-9a-f]+ (\w+) (\d+)$/.exec(header);
+    if (!m) { out.set(p, null); continue; }          // "<spec> missing" / "ambiguous"
+    const size = Number(m[2]);
+    out.set(p, m[1] === 'blob' ? buf.toString('utf8', at, at + size) : null);
+    at += size + 1;                                  // content is followed by a newline
+  }
+  return out;
+}
+/** `git cat-file --batch-check` output, for `paths` in order: Map(path -> blob id | null). */
+function parseCatFileCheck(text, paths, out) {
+  const lines = text.split('\n');
+  paths.forEach((p, i) => {
+    const m = /^([0-9a-f]+) (\w+) \d+$/.exec(lines[i] || '');   // "<spec> missing" otherwise
+    out.set(p, m && m[2] === 'blob' ? m[1] : null);
+  });
+  return out;
+}
+/** `git status --porcelain -z --untracked-files=all` output. */
+function parseWorktreeStatus(text) {
+  const tok = text.split('\0');
+  const dirty = [];
+  const untracked = [];
+  for (let i = 0; i < tok.length; i++) {
+    const entry = tok[i];
+    if (!entry) continue;
+    const code = entry.slice(0, 2);
+    if (code === '??') untracked.push(entry.slice(3));
+    else dirty.push(entry);
+    if (code[0] === 'R' || code[0] === 'C') i++;   // -z puts a rename's old path in its own field
+  }
+  return { dirty, untracked };
+}
+const WORKTREE_STATUS_ARGS = ['-c', 'core.quotePath=false', 'status', '--porcelain', '-z', '--untracked-files=all'];
 
 /**
  * @param {string} repo Repository root; every command runs there.
@@ -36,7 +81,77 @@ function makeGit(repo, { objectDirs = [], env: extraEnv = {} } = {}) {
         reject(err);
       });
   });
+  /**
+   * A git command off the extension host's thread: resolves with its output (a string, or a
+   * Buffer with `binary`), rejects as `raw` throws (stderr's last line as the message).
+   * `input` is written to its stdin. Same buffer limit as `raw`.
+   * @param {string[]} args
+   * @param {{ input?: string, binary?: boolean, maxBuffer?: number, env?: Record<string, string> }} [options]
+   * @returns {Promise<any>}
+   */
+  const run = (args, { input, binary = false, maxBuffer = 1 << 28, env } = {}) => new Promise((resolve, reject) => {
+    const child = spawn('git', args, { cwd: repo, env: envFor(env) ?? process.env, stdio: [input == null ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
+    /** @type {Buffer[]} */
+    const chunks = [];
+    let size = 0;
+    let stderr = '';
+    let failed = null;
+    child.stdout.on('data', (b) => {
+      size += b.length;
+      if (size > maxBuffer && !failed) { failed = new Error(`git ${args[0]}: output above ${maxBuffer} bytes`); child.kill('SIGKILL'); return; }
+      chunks.push(b);
+    });
+    child.stderr.on('data', (b) => { if (stderr.length < 65536) stderr += b; });
+    // A git that cannot start may emit no 'close'; a promise settles once, so both may reject.
+    child.on('error', (e) => { failed = failed || e; reject(failed); });
+    child.on('close', (code) => {
+      if (failed) return reject(failed);
+      if (code !== 0) return reject(new Error(stderr.trim().split('\n').pop() || `git ${args[0]} exited with ${code}`));
+      const out = Buffer.concat(chunks);
+      resolve(binary ? out : out.toString('utf8'));
+    });
+    if (input != null) {
+      child.stdin.on('error', () => { /* the exit code reports it */ });
+      child.stdin.end(input);
+    }
+  });
+  const tryRun = async (/** @type {string[]} */ args) => { try { return await run(args); } catch { return null; } };
+  // The asynchronous forms of the commands below, for work on the extension host's thread:
+  // each `git` start costs tens of milliseconds, and the synchronous form blocks the UI that long.
+  const async = {
+    raw: run,
+    tryRaw: tryRun,
+    async revParse(/** @type {string} */ ref) { const o = await tryRun(['rev-parse', ref]); return o == null ? null : o.trim(); },
+    async mergeBase(/** @type {string} */ a, /** @type {string} */ b) { const o = await tryRun(['merge-base', a, b]); return o == null ? null : o.trim(); },
+    async isShallow() { return (await tryRun(['rev-parse', '--is-shallow-repository']))?.trim() === 'true'; },
+    async currentBranch() { return (await run(['rev-parse', '--abbrev-ref', 'HEAD'])).trim(); },
+    async worktreeStatus() { return parseWorktreeStatus(await run(WORKTREE_STATUS_ARGS)); },
+    /** As `showMany`. @param {string} rev @param {string[]} relPaths @returns {Promise<Map<string, string|null>>} */
+    async showMany(rev, relPaths) {
+      const out = new Map();
+      const batchable = batchablePaths(relPaths);
+      const one = async (/** @type {string} */ p) => tryRun(['show', `${rev}:${p}`]);
+      for (const p of relPaths) if (!batchable.includes(p)) out.set(p, await one(p));
+      if (!batchable.length) return out;
+      let buf;
+      try { buf = await run(['cat-file', '--batch'], { input: batchable.map((p) => `${rev}:${p}\n`).join(''), binary: true, maxBuffer: 1 << 30 }); }
+      catch { for (const p of batchable) out.set(p, await one(p)); return out; }
+      return parseCatFileBatch(buf, batchable, out);
+    },
+    /** As `blobIds`. @param {string} rev @param {string[]} relPaths @returns {Promise<Map<string, string|null>>} */
+    async blobIds(rev, relPaths) {
+      const out = new Map();
+      const batchable = batchablePaths(relPaths);
+      for (const p of relPaths) if (!batchable.includes(p)) out.set(p, await async.revParse(`${rev}:${p}`));
+      if (!batchable.length) return out;
+      let text;
+      try { text = await run(['cat-file', '--batch-check'], { input: batchable.map((p) => `${rev}:${p}\n`).join('') }); }
+      catch { for (const p of batchable) out.set(p, await async.revParse(`${rev}:${p}`)); return out; }
+      return parseCatFileCheck(text, batchable, out);
+    },
+  };
   return {
+    async,
     raw: git,
     rawAsync,
     tryRaw(args) { try { return git(args, { quiet: true }); } catch { return null; } },
@@ -48,7 +163,7 @@ function makeGit(repo, { objectDirs = [], env: extraEnv = {} } = {}) {
     // in it) falls back to `show`.
     showMany(rev, relPaths) {
       const out = new Map();
-      const batchable = [...new Set(relPaths)].filter((p) => !/[\n\r]/.test(p));
+      const batchable = batchablePaths(relPaths);
       for (const p of relPaths) if (!batchable.includes(p)) out.set(p, this.show(rev, p));
       if (!batchable.length) return out;
       let buf;
@@ -61,42 +176,26 @@ function makeGit(repo, { objectDirs = [], env: extraEnv = {} } = {}) {
         for (const p of batchable) out.set(p, this.show(rev, p));
         return out;
       }
-      let at = 0;
-      for (const p of batchable) {
-        const nl = buf.indexOf(10, at);
-        if (nl === -1) { out.set(p, null); continue; }
-        const header = buf.toString('utf8', at, nl);
-        at = nl + 1;
-        const m = /^[0-9a-f]+ (\w+) (\d+)$/.exec(header);
-        if (!m) { out.set(p, null); continue; }          // "<spec> missing" / "ambiguous"
-        const size = Number(m[2]);
-        out.set(p, m[1] === 'blob' ? buf.toString('utf8', at, at + size) : null);
-        at += size + 1;                                  // content is followed by a newline
-      }
-      return out;
+      return parseCatFileBatch(buf, batchable, out);
     },
     // Map(relPath -> blob id | null) without reading contents, in one process: a row for a
     // lockfile needs its identity, not its text.
     blobIds(rev, relPaths) {
       const out = new Map();
-      const batchable = [...new Set(relPaths)].filter((p) => !/[\n\r]/.test(p));
+      const batchable = batchablePaths(relPaths);
       const one = (p) => this.revParse(`${rev}:${p}`);
       for (const p of relPaths) if (!batchable.includes(p)) out.set(p, one(p));
       if (!batchable.length) return out;
-      let lines;
+      let text;
       try {
-        lines = execFileSync('git', ['cat-file', '--batch-check'], {
+        text = execFileSync('git', ['cat-file', '--batch-check'], {
           cwd: repo, env: envFor(), input: batchable.map((p) => `${rev}:${p}\n`).join(''), stdio: ['pipe', 'pipe', 'ignore'],
-        }).toString('utf8').split('\n');
+        }).toString('utf8');
       } catch {
         for (const p of batchable) out.set(p, one(p));
         return out;
       }
-      batchable.forEach((p, i) => {
-        const m = /^([0-9a-f]+) (\w+) \d+$/.exec(lines[i] || '');   // "<spec> missing" otherwise
-        out.set(p, m && m[2] === 'blob' ? m[1] : null);
-      });
-      return out;
+      return parseCatFileCheck(text, batchable, out);
     },
     isShallow() { try { return git(['rev-parse', '--is-shallow-repository'], { quiet: true }).trim() === 'true'; } catch { return false; } },
     isDirty(pathspec) {
@@ -110,18 +209,7 @@ function makeGit(repo, { objectDirs = [], env: extraEnv = {} } = {}) {
      * @returns {{ dirty: string[], untracked: string[] }}
      */
     worktreeStatus() {
-      const tok = git(['-c', 'core.quotePath=false', 'status', '--porcelain', '-z', '--untracked-files=all']).split('\0');
-      const dirty = [];
-      const untracked = [];
-      for (let i = 0; i < tok.length; i++) {
-        const entry = tok[i];
-        if (!entry) continue;
-        const code = entry.slice(0, 2);
-        if (code === '??') untracked.push(entry.slice(3));
-        else dirty.push(entry);
-        if (code[0] === 'R' || code[0] === 'C') i++;   // -z puts a rename's old path in its own field
-      }
-      return { dirty, untracked };
+      return parseWorktreeStatus(git(WORKTREE_STATUS_ARGS));
     },
     currentBranch() { return git(['rev-parse', '--abbrev-ref', 'HEAD']).trim(); },
   };
@@ -160,11 +248,19 @@ const stripRemote = (name, remote) => (name.startsWith(`${remote}/`) ? name.slic
 // always `origin/main` before remotes were configurable, and an explicit remote is the
 // user's choice. Anything else is a branch on the default remote.
 function baseOn(git, name, remote) {
+  return baseOnWith(name, remote, () => git.tryRaw(['remote']));
+}
+async function baseOnAsync(git, name, remote) {
+  const remotes = await git.async.tryRaw(['remote']);
+  return baseOnWith(name, remote, () => remotes);
+}
+/** @param {string} name @param {string} remote @param {() => string|null} listRemotes */
+function baseOnWith(name, remote, listRemotes) {
   if (name.startsWith(`${remote}/`)) return { remote, branch: name.slice(remote.length + 1) };
   const slash = name.indexOf('/');
   if (slash > 0) {
     const named = name.slice(0, slash);
-    const remotes = isSafeRemoteName(named) ? (git.tryRaw(['remote']) || '').split('\n').map((l) => l.trim()) : [];
+    const remotes = isSafeRemoteName(named) ? (listRemotes() || '').split('\n').map((l) => l.trim()) : [];
     if (remotes.includes(named)) return { remote: named, branch: name.slice(slash + 1) };
   }
   return { remote, branch: name };
@@ -202,7 +298,18 @@ function remoteDefaultBranch(git, remote) {
   const prefix = `refs/remotes/${remote}/`;
   // One process for the three refs (each git start costs tens of ms on a busy machine):
   // "<refname>\t<symref target>" for each that exists.
-  const out = git.tryRaw(['for-each-ref', '--format=%(refname)%09%(symref)', `${prefix}HEAD`, `${prefix}main`, `${prefix}master`]) || '';
+  return defaultBranchOf(git.tryRaw(defaultBranchArgs(prefix)), prefix);
+}
+const defaultBranchArgs = (prefix) => ['for-each-ref', '--format=%(refname)%09%(symref)', `${prefix}HEAD`, `${prefix}main`, `${prefix}master`];
+/** As `remoteDefaultBranch`, without blocking. @param {ReturnType<typeof makeGit>} git @param {string} remote @returns {Promise<string|null>} */
+async function remoteDefaultBranchAsync(git, remote) {
+  checkedRemote(remote);
+  const prefix = `refs/remotes/${remote}/`;
+  return defaultBranchOf(await git.async.tryRaw(defaultBranchArgs(prefix)), prefix);
+}
+/** @param {string|null} found The `for-each-ref` output. @param {string} prefix */
+function defaultBranchOf(found, prefix) {
+  const out = found || '';
   const refs = new Map(out.split('\n').filter(Boolean).map((l) => /** @type {[string, string]} */ (l.split('\t'))));
   const head = (refs.get(`${prefix}HEAD`) || '').trim();
   if (head.startsWith(prefix) && head.length > prefix.length) return head.slice(prefix.length);
@@ -212,50 +319,57 @@ function remoteDefaultBranch(git, remote) {
 
 // The base branch to use when none is given: the remote's default, else `main` (whose
 // absence then gives resolveBase's own error).
-const baseOrDefault = (git, spec, remote) => spec || remoteDefaultBranch(git, remote) || 'main';
+const baseOrDefault = async (git, spec, remote) => spec || (await remoteDefaultBranchAsync(git, remote)) || 'main';
 
 // resolveBase with the fetch done asynchronously, so the editor stays responsive.
 async function resolveBaseAsync(git, spec, { fetch = false, allowLocal = false, timeoutMs, remote = 'origin' } = {}) {
   checkedRemote(remote);
   const notes = [];
-  const base = spec && isRevExpression(spec) ? spec : baseOrDefault(git, spec, remote);
+  const base = spec && isRevExpression(spec) ? spec : await baseOrDefault(git, spec, remote);
   if (fetch && !isRevExpression(base)) notes.push((await fetchBranch(git, base, { timeoutMs, remote })).note);
-  const r = resolveBase(git, base, { fetch: false, allowLocal, remote });
+  const r = await resolveBase(git, base, { fetch: false, allowLocal, remote });
   return { ...r, notes: [...notes, ...r.notes] };
 }
 
-function resolveBase(git, spec, { fetch = false, allowLocal = false, remote: remoteName = 'origin' } = {}) {
+/**
+ * The base a review diffs against, from a branch name or a revision. Asynchronous: every
+ * git command it runs is off the caller's thread (the extension host's, in the editor).
+ * A `fetch` here waits for it; `resolveBaseAsync` fetches with a deadline first.
+ * @returns {Promise<{ ref: string, sha: string, notes: string[] }>}
+ */
+async function resolveBase(git, spec, { fetch = false, allowLocal = false, remote: remoteName = 'origin' } = {}) {
   checkedRemote(remoteName);
+  const g = git.async;
   const notes = [];
   if (spec && isRevExpression(spec)) {
-    const sha = git.revParse(spec);
+    const sha = await g.revParse(spec);
     if (sha) return { ref: spec, sha, notes };
     throw new Error(`cannot resolve base revision '${spec}'`);
   }
   // No base given: the remote's default branch (`origin/HEAD`), not always `main`.
-  const base = baseOrDefault(git, spec, remoteName);
-  const on = baseOn(git, base, remoteName);
+  const base = await baseOrDefault(git, spec, remoteName);
+  const on = await baseOnAsync(git, base, remoteName);
   const name = on.remote === remoteName ? base : on.branch;
   const remote = `${on.remote}/${on.branch}`;
   if (fetch) {
-    const r = git.tryRaw(['fetch', '--quiet', on.remote, refspecFor(on.branch, on.remote)]);
+    const r = await g.tryRaw(['fetch', '--quiet', on.remote, refspecFor(on.branch, on.remote)]);
     notes.push(r === null ? `fetch of ${remote} failed — using cached remote ref` : `fetched ${remote}`);
   }
-  const remoteSha = git.revParse(remote);
+  // The remote ref and the local branch of the same name, asked together.
+  const [remoteSha, localSha] = await Promise.all([g.revParse(remote), g.revParse(name)]);
   if (remoteSha) {
-    const localSha = git.revParse(name);
     if (localSha && localSha !== remoteSha) {
-      const behind = (git.tryRaw(['rev-list', '--count', `${name}..${remote}`]) || '0').trim();
+      const behind = ((await g.tryRaw(['rev-list', '--count', `${name}..${remote}`])) || '0').trim();
       notes.push(`local ${name} is ${behind} commit(s) behind ${remote} — using ${remote}`);
     }
     return { ref: remote, sha: remoteSha, notes };
   }
   if (!allowLocal) {
-    const known = remoteDefaultBranch(git, on.remote);
+    const known = await remoteDefaultBranchAsync(git, on.remote);
     const hint = known && known !== on.branch ? ` ${on.remote}'s default branch is ${known}: set impactTree.baseBranch to ${known}, or leave it empty to use the default.` : '';
     throw new Error(`cannot resolve ${remote}. Fetch it, or pass allowLocal to fall back to local '${name}'.${hint}`);
   }
-  const sha = git.revParse(name);
+  const sha = localSha;
   if (!sha) throw new Error(`cannot resolve base ref '${name}'`);
   notes.push(`WARNING: ${remote} not found — falling back to local ${name}; diff may include others' commits`);
   return { ref: name, sha, notes };
@@ -290,4 +404,4 @@ function repoStamp(dir) {
   }
 }
 
-module.exports = { repoStamp, makeGit, resolveBase, resolveBaseAsync, fetchBranch, remoteDefaultBranch, refspecFor, isSafeRemoteName, FETCH_ENV, DEFAULT_FETCH_TIMEOUT_MS };
+module.exports = { repoStamp, makeGit, resolveBase, resolveBaseAsync, fetchBranch, remoteDefaultBranch, remoteDefaultBranchAsync, refspecFor, isSafeRemoteName, FETCH_ENV, DEFAULT_FETCH_TIMEOUT_MS };

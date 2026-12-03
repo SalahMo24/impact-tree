@@ -190,7 +190,7 @@ function withoutLines(text, symbols) {
  * @param {object} result An `analyze()` result.
  * @param {{show: Function, blobIds: Function}} git For bases outside `result.baseTexts`.
  */
-function localRevisions(repo, result, git) {
+function localRevisions(repo, result, git, { baseBlobs = null } = {}) {
   const inDiff = result.fileStatus || {};
   const basePathOf = (rel) => (result.basePaths && result.basePaths[rel]) || rel;
   const readHead = (rel) => {
@@ -244,7 +244,8 @@ function localRevisions(repo, result, git) {
     return headHash;
   };
   const fileRevision = (rel) => {
-    if (!blobs) blobs = git.blobIds(result.base.sha, Object.keys(inDiff).map(basePathOf));
+    // Given by the caller (asked of git off this thread, `baseBlobs`), else read here once.
+    if (!blobs) blobs = baseBlobs || git.blobIds(result.base.sha, baseBlobPaths(result));
     const baseBlob = inDiff[rel] === 'added' ? null : blobs.get(basePathOf(rel));
     return `${headHashOf(rel)}:${baseBlob || 'absent'}`;
   };
@@ -252,6 +253,16 @@ function localRevisions(repo, result, git) {
   // from before they recorded any has none.
   const recordedSymbols = (rel) => (result.reviewSymbols && result.reviewSymbols.get(rel)) || null;
   return { headText, baseText, fileRevision, recordedSymbols };
+}
+
+/**
+ * The base-side paths whose blob ids a local result's whole-file rows need (`baseBlobs`).
+ * @param {object} result An `analyze()` result.
+ * @returns {string[]}
+ */
+function baseBlobPaths(result) {
+  const inDiff = result.fileStatus || {};
+  return Object.keys(inDiff).map((rel) => (result.basePaths && result.basePaths[rel]) || rel);
 }
 
 /**
@@ -277,4 +288,4 @@ function previewRevisions(result) {
   };
 }
 
-module.exports = { createReviewIdentity, localRevisions, previewRevisions };
+module.exports = { createReviewIdentity, localRevisions, previewRevisions, baseBlobPaths };
