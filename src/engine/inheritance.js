@@ -156,7 +156,10 @@ function createInheritanceFilter(ts, { readFile, trace = () => {} } = {}) {
         let out = null;
         try {
           const cfg = ts.parseConfigFileTextToJson(cfgPath, fs.readFileSync(cfgPath, 'utf8')).config;
-          const co = ts.parseJsonConfigFileContent(cfg || {}, ts.sys, dir, undefined, cfgPath).options;
+          // Only the options are read. With the real `readDirectory`, TypeScript would list the
+          // whole project to expand `include`/`exclude`, files this never uses.
+          const host = { ...ts.sys, readDirectory: () => [] };
+          const co = ts.parseJsonConfigFileContent(cfg || {}, host, dir, undefined, cfgPath).options;
           out = { baseUrl: co.baseUrl || co.pathsBasePath || dir, paths: co.paths || null };
         } catch { out = null; }
         chain.forEach((d) => cfgCache.set(d, out));

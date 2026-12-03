@@ -76,21 +76,87 @@ test(`at most ${MAX_OUTSTANDING_REQUESTS} requests are outstanding; the next is 
   const pending = [];
   const { create, doc, sent } = setup(t, () => { const d = deferred(); pending.push(d); return d.promise; });
   const services = create({ queryTimeoutMs: 120000 });
+  // Definitions: reference answers are shared per position (see the references cache).
   const admitted = [];
-  for (let i = 0; i < MAX_OUTSTANDING_REQUESTS; i++) admitted.push(services.references(doc, 16));
+  for (let i = 0; i < MAX_OUTSTANDING_REQUESTS; i++) admitted.push(services.definitions(doc, 16));
   await until(() => sent.length === MAX_OUTSTANDING_REQUESTS, 'the first 32 reached the server');
-  const refused = await services.references(doc, 16).then(() => null, (e) => e);
+  const refused = await services.definitions(doc, 16).then(() => null, (e) => e);
   assert.equal(refused.message, 'language server has 32 outstanding requests — retry when it responds');
   assert.equal(refused.retryable, true);
   assert.equal(sent.length, MAX_OUTSTANDING_REQUESTS, 'the refused request was never sent');
   pending[0].resolve([]);
   assert.deepEqual(await admitted[0], []);
-  const next = services.references(doc, 16);
+  const next = services.definitions(doc, 16);
   await until(() => sent.length === MAX_OUTSTANDING_REQUESTS + 1, 'a settled request frees a place');
   pending[MAX_OUTSTANDING_REQUESTS].resolve([]);
   assert.deepEqual(await next, []);
   for (const d of pending.slice(1, MAX_OUTSTANDING_REQUESTS)) d.resolve([]);
   await Promise.all(admitted);
+});
+
+test('one analysis asks the server for the references at a position once; a new analysis asks again', async (t) => {
+  const { create, doc, sent } = setup(t, (name) => (name === 'vscode.executeReferenceProvider'
+    ? [{ uri: vscodeStub.Uri.file(doc.file), range: range(1, 27, 1, 33) }] : []));
+  const services = create();
+  const refs = (pos = 16) => services.references(doc, pos);
+  const asked = () => sent.filter((n) => n === 'vscode.executeReferenceProvider').length;
+  const [a, b] = await Promise.all([refs(), refs()]);
+  assert.equal(a.length, 1);
+  assert.deepEqual(a, b);
+  assert.notEqual(a, b, 'each caller gets its own list');
+  assert.deepEqual(await refs(), a);
+  assert.equal(asked(), 1, 'concurrent and later questions share one request');
+  await refs(17);
+  assert.equal(asked(), 2, 'another position is its own question');
+  services.beginAnalysis();
+  await refs();
+  assert.equal(asked(), 3, 'a new analysis asks again');
+  services.expectReload();
+  await refs();
+  assert.equal(asked(), 4, 'a reloading server is asked again');
+});
+
+test('a reference query asked of a loading server is not shared with one asked once it is up', async (t) => {
+  const held = [];
+  const { create, doc, sent } = setup(t, (name, uri, position) => {
+    if (name !== 'vscode.executeReferenceProvider') return [];
+    // Position 20 answers at once (and warms the server); 16 waits to be released.
+    if (position.character === 20) return [{ uri: vscodeStub.Uri.file(doc.file), range: range(1, 27, 1, 33) }];
+    const d = deferred(); held.push(d); return d.promise;
+  });
+  const services = create();
+  const asked = () => sent.filter((n) => n === 'vscode.executeReferenceProvider').length;
+  const cold = services.references(doc, 16);
+  await until(() => held.length === 1, 'the cold query reached the server');
+  await services.references(doc, 20);
+  assert.equal(services.isServerWarm(), true);
+  const warm = services.references(doc, 16);
+  await until(() => held.length === 2, 'the warm query asks for itself');
+  held[0].resolve([]);
+  held[1].resolve([{ uri: vscodeStub.Uri.file(doc.file), range: range(1, 27, 1, 33) }]);
+  assert.deepEqual(await cold, []);
+  assert.equal((await warm).length, 1);
+  assert.equal(asked(), 3);
+});
+
+test('an empty reference list from a server not yet up, or a failure, is not kept', async (t) => {
+  let answer = () => [];
+  const { create, doc, sent } = setup(t, (name) => (name === 'vscode.executeReferenceProvider' ? answer() : []));
+  const services = create();
+  const asked = () => sent.filter((n) => n === 'vscode.executeReferenceProvider').length;
+  assert.deepEqual(await services.references(doc, 16), []);
+  assert.deepEqual(await services.references(doc, 16), []);
+  assert.equal(asked(), 2, 'a loading server may answer nothing: asked again');
+  answer = () => { throw new Error('server down'); };
+  await assert.rejects(services.references(doc, 16), /server down/);
+  answer = () => [{ uri: vscodeStub.Uri.file(doc.file), range: range(1, 27, 1, 33) }];
+  assert.equal((await services.references(doc, 16)).length, 1, 'the failure was not kept');
+  assert.equal(services.isServerWarm(), true);
+  // Once the server is up, an empty list is an answer and is kept.
+  answer = () => [];
+  assert.deepEqual(await services.references(doc, 20), []);
+  assert.deepEqual(await services.references(doc, 20), []);
+  assert.equal(asked(), 5);
 });
 
 test('while cold, caller queries run one at a time; a new analysis drops a queued one unasked', async (t) => {
@@ -328,12 +394,16 @@ test('an empty call hierarchy is "none" only when no reference lies outside the 
   const declaration = { uri: { fsPath: doc.file }, range: range(0, 16, 0, 22) };
   refs = [declaration];
   assert.deepEqual(await callersFromHierarchy(services, { doc, pos: 16 }), { state: 'none', callers: [], complete: true });
+  // Each answer below is another analysis: one analysis keeps a position's references.
+  services.beginAnalysis();
   refs = [declaration, { uri: { fsPath: doc.file }, range: range(1, 26, 1, 32) }];
   assert.deepEqual(await callersFromHierarchy(services, { doc, pos: 16 }),
     { state: 'unknown', reason: 'referenced-as-value', callers: [], complete: false });
+  services.beginAnalysis();
   refs = [declaration, { uri: { fsPath: path.join(dir, 'b.ts') }, range: range(0, 0, 0, 6) }];
   assert.equal((await callersFromHierarchy(services, { doc, pos: 16 })).reason, 'referenced-as-value',
     'a reference in a file that cannot be read still counts as a use');
+  services.beginAnalysis();
   refs = [declaration];
   assert.deepEqual(await callersFromHierarchy(services, { doc, pos: 16, unseenUsers: async () => 'used where the server cannot see' }),
     { state: 'unknown', reason: 'used where the server cannot see', callers: [], complete: false });

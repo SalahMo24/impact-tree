@@ -220,3 +220,30 @@ test('local review identities reuse the base texts the analysis loaded', async (
     fs.rmSync(repo, { recursive: true, force: true });
   }
 });
+
+test('a whole-file row is re-read only when the file changes on disk, so an edit unticks it at once', (t) => {
+  const { localRevisions, previewRevisions } = require('../src/session/review-identity');
+  const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'it-file-token-')));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  const file = path.join(repo, 'package-lock.json');
+  fs.writeFileSync(file, '{"v":1}');
+  const result = { fileStatus: { 'package-lock.json': 'modified' }, base: { sha: 'b' } };
+  const revisions = localRevisions(repo, result, { blobIds: () => new Map([['package-lock.json', 'blob1']]), show: () => null });
+  const realRead = fs.readFileSync;
+  let reads = 0;
+  fs.readFileSync = function (f, ...rest) { if (f === file) reads++; return realRead.call(this, f, ...rest); };
+  t.after(() => { fs.readFileSync = realRead; });
+  const first = revisions.fileRevision('package-lock.json');
+  for (let i = 0; i < 5; i++) assert.equal(revisions.fileRevision('package-lock.json'), first);
+  assert.equal(reads, 1, 'an unchanged file is read once');
+  fs.writeFileSync(file, '{"v":2}');                       // same size, so only the time differs
+  const later = new Date(Date.now() + 5000);
+  fs.utimesSync(file, later, later);
+  assert.notEqual(revisions.fileRevision('package-lock.json'), first, 'an edit changes the token');
+  assert.equal(reads, 2);
+  fs.rmSync(file);
+  assert.match(revisions.fileRevision('package-lock.json'), /:blob1$/, 'a deleted head is still a token');
+  // A preview's texts are fixed: one hash per file.
+  const preview = previewRevisions({ texts: new Map([['a.ts', { head: 'h', base: 'b' }]]) });
+  assert.equal(preview.fileRevision('a.ts'), preview.fileRevision('a.ts'));
+});

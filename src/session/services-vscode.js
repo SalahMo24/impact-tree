@@ -43,6 +43,7 @@ const { realClock } = require('../engine/clock');
  *   isServerWarm: () => boolean,
  *   expectReload: () => void,
  *   beginAnalysis: () => void,
+ *   forgetReferences: () => void,
  *   workspaceSymbols: (query: string, timeoutMs?: number) => Promise<Array<{ name: string, file: string }>|null>,
  * }} VscodeServices
  * - `isWarm()`: a caller query (incoming calls) answered, so the server has the project
@@ -53,6 +54,7 @@ const { realClock } = require('../engine/clock');
  * - `expectReload()`: the server is about to reload its projects (a checkout moved the
  *   worktree under it), or a load just ended (C#): treat it as cold again. A warm-up or
  *   caller query sent before the call and answered after it does not make it warm again.
+ * - `forgetReferences()`: drops every kept reference answer (a file changed).
  * - `beginAnalysis()`: a new analysis starts. Cold queries still queued from the previous
  *   one ask nothing and reject, and the new analysis gets the whole cold budget.
  */
@@ -98,6 +100,14 @@ const MAX_PREPARED_HIERARCHIES = 8;
  * no symbols.
  */
 const MAX_BASE_TEXT_CHARS = 2 * 1024 * 1024;
+
+/**
+ * Budget: reference answers kept for one analysis (see `references`). Unit: positions.
+ * Default and only value: 5,000, far above the positions one analysis asks about (each
+ * changed function and impact-path node with no caller). Exhausted: further answers are
+ * not kept, so their positions are asked again; nothing is dropped.
+ */
+const MAX_CACHED_REFERENCES = 5000;
 
 /**
  * Temporary base-side copies older than this are leftovers of a window that stopped
@@ -282,6 +292,18 @@ function createVscodeServices({
   let loadGeneration = 0;
   /** @type {Set<string>} */
   const symbolsAnsweredFor = new Set();
+  // Cache: reference answers, and queries still running, so one analysis asks the server
+  // once per position (TypeScript's value-use check, the empty-answer verdict and the JSX
+  // edges each ask about the same function). Owner: these services. Key: side, file and
+  // UTF-16 offset; files are assumed not to change during an analysis. Kept: a list from a
+  // server that is up (non-empty, or empty when asked of a warm one); a failure or an untrusted
+  // empty list is dropped when it settles. Bound: MAX_CACHED_REFERENCES entries; past it
+  // queries are asked without being kept. Reset: beginAnalysis() and expectReload().
+  // Callers get a copy of the list.
+  // A caller retry run drops them too (`forgetReferences()`, called by the resolver's
+  // `beginRetry()`): a list given while a project loaded may be partial.
+  /** @type {Map<string, { asked: Promise<import('../languages/types').ServerLocation[]|null>, warm: boolean, settled: boolean }>} */
+  const referencesAsked = new Map();
   if (scratchDir) {
     sweepBaseCopies(scratchDir, { clock }).then(
       (removed) => { if (removed) trace(`removed ${removed} leftover base-side cop${removed === 1 ? 'y' : 'ies'} from ${scratchDir}`); },
@@ -768,10 +790,31 @@ function createVscodeServices({
    * @param {import('../languages/types').DocRef} doc @param {number} pos
    */
   async function references(doc, pos) {
-    const generation = loadGeneration;
-    const locations = await locationsAt('vscode.executeReferenceProvider', doc, pos);
-    if (locations && locations.length && generation === loadGeneration) serverWarm = true;
-    return locations;
+    const key = `${doc.side}:${doc.file}#${pos}`;
+    const known = referencesAsked.get(key);
+    // A query still running is shared only with one asked while the server was in the same
+    // state: an empty list asked of a loading server is not trusted by its callers (they
+    // retry), so a caller asking once the server is up must not be handed it.
+    let answer = known && (known.settled || known.warm === serverWarm) ? known.asked : null;
+    if (!answer) {
+      const asked = locationsAt('vscode.executeReferenceProvider', doc, pos);
+      const entry = { asked, warm: serverWarm, settled: false };
+      answer = asked;
+      if (referencesAsked.size < MAX_CACHED_REFERENCES || referencesAsked.has(key)) referencesAsked.set(key, entry);
+      // After a reset (beginAnalysis, expectReload) the entry is already gone, or another's.
+      const forget = () => { if (referencesAsked.get(key) === entry) referencesAsked.delete(key); };
+      // Kept only when trusted: a list, and non-empty or asked of a server that was up (an
+      // empty list from a loading server is retried by its callers). A failure is never kept.
+      const generation = loadGeneration;
+      asked.then((locations) => {
+        // A list asked before a reload says nothing about the reloading server.
+        if (Array.isArray(locations) && locations.length && generation === loadGeneration) serverWarm = true;
+        if (Array.isArray(locations) && (locations.length || entry.warm)) entry.settled = true;
+        else forget();
+      }, forget);
+    }
+    const locations = await answer;
+    return Array.isArray(locations) ? locations.slice() : locations;
   }
 
   // The first query pays for the language server loading the whole project (tens of
@@ -847,15 +890,18 @@ function createVscodeServices({
     workspaceSymbols,
     isWarm: () => callersReady,
     isServerWarm: () => serverWarm,
+    forgetReferences() { referencesAsked.clear(); },
     expectReload() {
       loadGeneration++;
       serverWarm = false;
       callersReady = false;
       coldSpentMs = 0;
+      referencesAsked.clear();
     },
     beginAnalysis() {
       analysis++;
       coldSpentMs = 0;
+      referencesAsked.clear();
     },
   };
 }

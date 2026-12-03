@@ -186,6 +186,69 @@ test('the editor resolver: callers unchanged, the impact walk goes on through th
   assert.equal(p.complete, true);
 });
 
+test('the editor resolver: both scopes share one hierarchy query; only tests calling it leaves a production value use unknown', async (t) => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'it-ts-resolver-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const a = path.join(dir, 'a.ts');
+  const b = path.join(dir, 'b.tsx');
+  const spec = path.join(dir, 'a.test.ts');
+  const SPEC = 'import { target } from "./a";\nfunction spec() { target(); }\n';
+  fs.writeFileSync(a, DECL);
+  fs.writeFileSync(b, COMPONENT);
+  fs.writeFileSync(spec, SPEC);
+  const lineChar = (text, offset) => { const before = text.slice(0, offset).split('\n'); return { line: before.length - 1, character: before[before.length - 1].length }; };
+  const loc = (file, text, offset) => ({ uri: { fsPath: file }, range: { start: lineChar(text, offset), end: lineChar(text, offset + 6) } });
+  const refsOfTarget = [loc(a, DECL, NAME), loc(b, COMPONENT, COMPONENT.indexOf('target')), loc(b, COMPONENT, COMPONENT.lastIndexOf('target')),
+    loc(spec, SPEC, SPEC.lastIndexOf('target'))];
+  const sent = { incoming: 0, references: 0 };
+  const original = Module._load;
+  const stub = { ...require('./vscode-stub'), Position: class { constructor(line, character) { Object.assign(this, { line, character }); } },
+    commands: { executeCommand: async (name, uri) => {
+      if (name === 'vscode.prepareCallHierarchy') return [{}];
+      if (name === 'vscode.provideIncomingCalls') {
+        sent.incoming++;
+        return [{ from: { uri: { fsPath: spec }, name: 'spec', selectionRange: { start: lineChar(SPEC, SPEC.indexOf('spec')) } },
+          fromRanges: [{ start: lineChar(SPEC, SPEC.lastIndexOf('target')), end: lineChar(SPEC, SPEC.lastIndexOf('target') + 6) }] }];
+      }
+      if (name === 'vscode.executeReferenceProvider') { sent.references++; return uri.fsPath === a ? refsOfTarget : []; }
+      return undefined;
+    } } };
+  Module._load = function (name, ...args) { return name === 'vscode' ? stub : original.call(this, name, ...args); };
+  delete require.cache[require.resolve('../src/session/resolver-vscode')];
+  t.after(() => { Module._load = original; delete require.cache[require.resolve('../src/session/resolver-vscode')]; });
+  const { createVscodeResolver } = require('../src/session/resolver-vscode');
+  const { createFakeClock } = require('./fake-clock');
+  const resolver = createVscodeResolver({ ts, repoRoot: dir, retries: 0, clock: createFakeClock() });
+
+  // The impact walk asks without tests first: the test caller is not a production caller,
+  // and the onClick use keeps the answer unknown.
+  assert.deepEqual(await resolver.incomingWithStatus(a, NAME, false), { callers: [], complete: false, reason: 'referenced-as-value' });
+  // Then with tests (a top's test callers): the test caller, from the same hierarchy answer.
+  const all = await resolver.incomingWithStatus(a, NAME, true);
+  assert.deepEqual([all.complete, all.callers.map((c) => [c.label, c.test])], [true, [['spec', true]]]);
+  assert.equal(sent.incoming, 1, 'one incoming-calls request served both scopes');
+  assert.equal(sent.references, 1);
+  // The stats count round trips: the shared answer is no second query, duration or empty one.
+  const st = resolver.stats();
+  assert.deepEqual([st.incomingCalls, st.hierarchyShared, st.durations.length, st.resolvedEmpty], [1, 1, 1, 0]);
+  // A new analysis asks the server again, and so does a reload.
+  resolver.clear();
+  await resolver.incomingWithStatus(a, NAME, false);
+  assert.equal(sent.incoming, 2);
+  // The hierarchy the production query got is not served after a reload.
+  resolver.expectReload();
+  await resolver.incomingWithStatus(a, NAME, true);
+  assert.equal(sent.incoming, 3, 'answers from before a reload are not served');
+  // A caller retry run asks for references again: a list given while a project loaded may be partial.
+  const refs = () => resolver.services.references({ file: a, side: 'head' }, NAME);
+  const before = sent.references;
+  await refs(); await refs();
+  assert.equal(sent.references, before + 1);
+  resolver.beginRetry();
+  await refs();
+  assert.equal(sent.references, before + 2, 'a retry run asks again');
+});
+
 // N3: a function a hook returns, from the server's flat reference lists (one location can
 // come twice, declarations included): every list is de-duplicated by file and offset.
 test('pathEdges: returned by a hook and called by its caller, from flat lists with repeats', async (t) => {

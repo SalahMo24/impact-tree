@@ -540,13 +540,14 @@ Apply this guide through reviewable changes rather than a broad cosmetic rewrite
      `src/github/github-request.js`, and nothing it fetches is kept. A failure shows a message
      naming the cause (signed out, no longer on GitHub, timeout, too large, other) and what
      to do; a side marked absent is an empty document without a request.
-   - Exists: file-row review tokens are not cached. Measured on a large TypeScript monorepo (Apple M3 Pro,
-     Node 22), a repaint re-reading and hashing the head of 300 changed files (3 MB) takes
-     about 10 ms; 1000 files (11 MB) about 120 ms; 3000 files (33 MB) about 370 ms. That
-     is below noticeable at the sizes a review usually has, and a cache would stop an edit
-     from unticking a file until the next analysis.
-   - Planned: a stat-keyed token cache, if reviews of more than about a thousand changed
-     files prove common; measure again before adding it.
+   - Exists: file-row review tokens of a local review keep each head's hash keyed by the
+     file's size and modification time (`localRevisions` in `src/session/review-identity.js`),
+     so a repaint stats each file and re-reads only an edited one; an edit still unticks the
+     file at once. Before it, measured on a large TypeScript monorepo (Apple M3 Pro, Node 22),
+     a repaint re-reading and hashing the head of 300 changed files (3 MB) took about 10 ms,
+     1000 files (11 MB) about 120 ms, 3000 files (33 MB) about 370 ms, and a single
+     multi-megabyte lockfile was re-read on every id the tree asked for. A preview's tokens
+     are hashed once: its texts never change.
    - Exists: the snapshot store (`src/engine/snapshot-store.js`) is owned by the extension
      activation (created in `src/storage/snapshot-storage.js` from `context.storageUri`). It keeps
      checkpoint snapshots under `<storage>/impact-tree/`, serializes its manifest writes,

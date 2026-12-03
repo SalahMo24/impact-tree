@@ -392,15 +392,19 @@ test('S8: an incomplete answer is kept for the analysis only when its reason is 
     assert.equal(asked.length, 2, 'clear() starts over');
   } finally { lasting.done(); }
   // Not lasting (a failed search): asked again, as before S8; a caller retry run asks it again too.
-  const failing = fakeLanguageResolver({ more: async () => ({ callers: [], incompleteReason: 'search failed' }) });
+  // Within the analysis the server's ready hierarchy is reused and the failed search is run
+  // again; a retry run asks the server again as well.
+  let searches = 0;
+  const failing = fakeLanguageResolver({ more: async () => { searches++; return { callers: [], incompleteReason: 'search failed' }; } });
   try {
     const { resolver, file, asked } = failing;
     await resolver.incomingWithStatus(file, 0);
     await resolver.incomingWithStatus(file, 0);
+    assert.deepEqual([asked.length, searches], [1, 2]);
     resolver.beginRetry();
     const production = await resolver.incomingWithStatus(file, 0, false);
     assert.equal(production.reason, 'search failed');
-    assert.equal(asked.length, 3);
+    assert.deepEqual([asked.length, searches], [2, 3]);
   } finally { failing.done(); }
 });
 
