@@ -77,3 +77,27 @@ the added rows are evidence for those twelve shapes only.
 Follow-up seen while writing rows (product, not this change): a C# function with no callers in a
 full checkout answers `pr-files-only` (`src/engine/resolver-syntactic.js:93` assumes a preview);
 rows avoid that case.
+
+## Port, then a third blind round (2026-12-05)
+
+On the owner's choice, each language's old cases were ported as fixture shapes before deleting
+(per-case tables kept outside the repository): Go ~22 cases ported, Python ~21, Java ~17, C# ~30;
+cases not observable through MCP (header offsets, render functions, project-of helpers, size
+budgets, recorded language-server parity, preview paths, reason text) were skipped. 115 language
+rows after the port. Two answers differed from an old test and were left unpinned: removing
+Python `@property` with the header line unchanged lists no change (old: `type-changed`); a
+header-only edit with no signature kind lists `body`.
+
+| Variant | Promise broken | Old files red | Golden red |
+|---|---|---|---|
+| original | – | 0 | 0 |
+| bug-13 | Go: external `pkg_test` files keyed as the package they test | 0 | 0 |
+| bug-14 | Python: `*_pb2_grpc.py` is a change, not generated | python-rules | MCP-144 |
+| bug-15 | Java: `int a[]` loses a dimension in the signature | java-signature | MCP-508 |
+| bug-16 | C#: `[RelayCommand]` members lose `generated-not-read` | 0 | 0 |
+
+Blind round 3: golden 2 of 4, old 2 of 4, the same two; neither suite sees bugs 13 and 16.
+Across all three rounds no bug was caught by the old files alone once the port was in.
+Deleted on this evidence: go/python/java/csharp `-syntactic-index` (Java: `java-syntactic` and its
+fixture), `-signature` and `-rules` (13 files). Kept for G4: `go-syntactic` and `python-syntactic`
+(PR preview and editor paths).

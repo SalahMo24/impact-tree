@@ -134,6 +134,11 @@ golden/
   `src/mcp/bridge-protocol.js`) to replace the remaining editor tests of `test/mcp-server.test.js`;
   then G2.
 
+- **G2 done for MCP-visible language analysis (2026-12-05):** `golden/mcp/languages/` (Go,
+  Python, Java, C#), 115 rows, R-MCP-60..66; three gate rounds in `golden/mcp/GATE.md`. Deleted
+  13 old files (index, signature, rules per language). Not covered: the languages' editor paths
+  (editor-extras, warm-up, review identity, call hierarchy) and the PR preview: G4.
+
 ### Narrowing pass (2026-12-05)
 
 Paths the MCP golden suite could not reach, sorted by rule 8 / rule 13:

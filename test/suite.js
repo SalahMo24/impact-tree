@@ -33,28 +33,16 @@ const SUITE = [
   { file: 'test/language-registry.test.js', tier: 'quick' },  // 0.1s
   { file: 'test/repo-root.test.js', tier: 'quick' },
   { file: 'test/typescript-provider.test.js', tier: 'full' },  // 8.2s
-  { file: 'test/go-rules.test.js', tier: 'quick' },  // 0.1s
-  { file: 'test/python-rules.test.js', tier: 'quick' },  // 0.1s
-  { file: 'test/java-rules.test.js', tier: 'quick' },  // 0.1s
-  { file: 'test/csharp-rules.test.js', tier: 'quick' },  // 0.1s
   { file: 'test/python-symbols.test.js', tier: 'quick' },  // 6s
   { file: 'test/java-symbols.test.js', tier: 'quick' },  // 2s
-  { file: 'test/go-signature.test.js', tier: 'quick' },  // 0.2s
-  { file: 'test/python-signature.test.js', tier: 'quick' },
-  { file: 'test/java-signature.test.js', tier: 'quick' },
   { file: 'test/csharp-lexer.test.js', tier: 'quick' },  // 0.1s
-  { file: 'test/csharp-signature.test.js', tier: 'quick' },  // 0.1s
   { file: 'test/csharp-outline.test.js', tier: 'quick' },  // 0.2s
-  { file: 'test/csharp-syntactic-index.test.js', tier: 'quick' },  // 0.2s
   { file: 'test/csharp-callers.test.js', tier: 'quick' },
   { file: 'test/csharp-warm-up.test.js', tier: 'quick' },
   { file: 'test/java-outline.test.js', tier: 'quick' },
-  { file: 'test/java-syntactic.test.js', tier: 'quick' },
   { file: 'test/python-lexer.test.js', tier: 'quick' },  // 0.1s  // 0.2s
   { file: 'test/python-syntactic.test.js', tier: 'quick' },
   { file: 'test/go-syntactic.test.js', tier: 'quick' },
-  { file: 'test/go-syntactic-index.test.js', tier: 'quick' },
-  { file: 'test/python-syntactic-index.test.js', tier: 'quick' },
   { file: 'test/python-editor-extras.test.js', tier: 'quick' },  // 0.3s
   { file: 'test/typescript-editor-extras.test.js', tier: 'quick' },  // 0.5s
   { file: 'test/edges-jsx.test.js', tier: 'quick' },  // 0.9s
@@ -201,7 +189,7 @@ const SUITE = [
  * The number of development (non-golden) entries in SUITE. It only goes down: a new test file goes
  * into a golden area (golden/<area>/*.golden.test.js), never into SUITE as a development test.
  */
-const DEVELOPMENT_FILES = 165;
+const DEVELOPMENT_FILES = 153;
 
 /**
  * Files in test/ that are deliberately not suite entries, with the reason. Each name is relative to test/.
@@ -211,7 +199,6 @@ const EXCLUDED = {
   'review-findings-smoke.test.js': 'run by `npm run test:smoke` (the CI smoke stage)',
   'review-preview-smoke.test.js': 'run by `npm run test:smoke` (the CI smoke stage)',
   'bug-regressions-helpers.js': 'helper module required by tests',
-  'java-syntactic-fixture.js': 'fixture module required by java-syntactic.test.js',
   'extension-env.js': 'helper module: the extension loaded against a throwaway repository',
   'find-typescript.js': 'helper module: locates the typescript module for tests',
   'fixture-repo.js': 'helper module: builds the synthetic fixture repository',
