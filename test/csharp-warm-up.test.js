@@ -16,6 +16,13 @@ const { createVscodeServices } = require('../src/session/services-vscode');
 const { createCsharpProvider, NO_HIERARCHY_NOTE } = require('../src/languages/csharp/provider');
 
 const flush = () => new Promise(setImmediate);
+// Waits until `cond` holds, for at most 10 s of real time. The session behind these views runs
+// real git, so a fixed number of event-loop turns runs out on a busy machine (a CI runner with
+// four files at once) before its output arrives.
+const until = async (cond, what) => {
+  for (let i = 0; i < 1000 && !cond(); i++) await new Promise((resolve) => { setTimeout(resolve, 10); });
+  assert.ok(cond(), what);
+};
 const WARM_AT = CSHARP_SOURCE.indexOf('Warm(');
 const LABEL = 'the C# language server (Roslyn)';
 const csharpChange = (env) => (o) => localResult(o, { findings: [finding('Warm', path.join(env.dir, 'T.cs'), WARM_AT)] });
@@ -198,7 +205,7 @@ test('the session shows the wait as a ticking message in the status bar and the 
     };
     env.hooks.localPrepared = csharpChange(env);
     const running = env.refresh();
-    for (let i = 0; i < 200 && !/Waiting for/.test(env.view().message ?? ''); i++) await flush();
+    await until(() => /Waiting for/.test(env.view().message ?? ''), 'the wait is shown');
     const text = (s) => `Waiting for ${LABEL} to load the projects… ${s} s (callers from the syntax index after 90 s)`;
     assert.match(env.view().message, new RegExp(`(^| · )${text(0).replace(/[().]/g, '\\$&')}$`));
     await clock.advance(12000);
@@ -228,11 +235,9 @@ test('a run replaced mid-wait leaves the newer run\'s notice in place, which goe
     env.hooks.localPrepared = csharpChange(env);
     const shows = (s) => (env.view().message ?? '').includes(s);
     const first = env.refresh();
-    for (let i = 0; i < 200 && !shows('(run 1)'); i++) await flush();
-    assert.ok(shows('(run 1)'), env.view().message);
+    await until(() => shows('(run 1)'), `run 1's notice: ${env.view().message}`);
     const second = env.refresh();
-    for (let i = 0; i < 200 && !shows('(run 2)'); i++) await flush();
-    assert.ok(shows('(run 2)'), env.view().message);
+    await until(() => shows('(run 2)'), `run 2's notice: ${env.view().message}`);
     gates[0]();
     await first.catch(() => {});
     await flush();
