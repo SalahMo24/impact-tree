@@ -19,6 +19,7 @@
 
 const { unordered, matches, mentions, someItem, ofType, ABSENT } = require('../harness/expect');
 const { SHOP, SHOP_DIRTY, MANY_FILES, FIVE_FILES, PY_JOBS, HEAD, BIG, LONG_DIR, lineOf } = require('./repos');
+const { languageScenarios, LANGUAGE_SESSIONS } = require('./language-scenarios');
 
 const BASE_ARGS = ['--base', 'main', '--allow-local-base'];
 
@@ -43,6 +44,7 @@ const SESSIONS = {
   endByInput: { repo: SHOP, args: ['--repo', '{repo}', ...BASE_ARGS], own: true },
   endBySigterm: { repo: SHOP, args: ['--repo', '{repo}', ...BASE_ARGS], own: true },
   badBaseEnd: { repo: SHOP, args: ['--repo', '{repo}', '--base', 'no-such-branch'], own: true },
+  ...LANGUAGE_SESSIONS,
 };
 
 const Q = 'src/pricing/quote.ts';
@@ -338,6 +340,7 @@ const scenarios = [
   { id: 'MCP-054', name: 'Python impact_paths of a callback: the path end keeps its code past the scope note', requirement: 'R-MCP-25', session: 'pyJobs',
     when: { tool: 'impact_paths', args: { file: 'pkg/jobs.py', line: 5, name: 'on_done' } },
     then: { data: { complete: false, reasonCodes: unordered(['referenced-as-value', 'syntax-only-lower-bound']), topPaths: [{ end: 'unknown', codes: ['referenced-as-value'] }] } } },
+  ...languageScenarios,
 ];
 
 module.exports = { scenarios, SESSIONS, BIG };

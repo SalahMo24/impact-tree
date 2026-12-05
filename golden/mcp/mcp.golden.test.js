@@ -43,16 +43,18 @@ async function idsOf(p) {
 }
 
 /**
- * Replaces placeholders in strings, recursively: `$change:<label>`, `$card:<label>`, `{shopRepo}`.
+ * Replaces placeholders in strings, recursively: `$change:<label>`, `$card:<label>` (or
+ * `$change{<label>}` for a label with punctuation), `{shopRepo}`.
  * @param {any} v @param {() => Promise<{ change: Map<string, string>, card: Map<string, string> }>} ids
  * @returns {Promise<any>}
  */
 async function resolve(v, ids) {
   if (typeof v === 'string') {
     if (v === '{shopRepo}') return repoFor(SHOP);
-    if (!v.includes('$change:') && !v.includes('$card:')) return v;
+    if (!/\$(change|card)[:{]/.test(v)) return v;
     const known = await ids();
-    return v.replace(/\$(change|card):([\w$]+)/g, (_, kind, label) => {
+    return v.replace(/\$(change|card)(?::([\w$]+)|\{([^}]+)\})/g, (_, kind, simple, braced) => {
+      const label = simple || braced;
       const id = (kind === 'change' ? known.change : known.card).get(label);
       if (!id) throw new Error(`no ${kind} for ${label}`);
       return id;
@@ -94,6 +96,16 @@ async function runRow(row, p, ids) {
   const when = row.when;
   const then = await resolve(row.then, ids);
   if (when.initialize) { expectMatch(where, p.initResult, then.data); return; }
+  if (when.kinds) {
+    // Change kinds by function label, from list_cards (R-MCP-64): one row per language.
+    const r = await p.call('list_cards', { detail: true, pageSize: 200 });
+    if (r.isError) throw new Error(`${where}: ${r.text}`);
+    /** @type {Record<string, string[]>} */
+    const kinds = {};
+    for (const c of r.data.cards) for (const m of c.memberList) kinds[m.label] = m.kinds;
+    expectMatch(where, kinds, then.data);
+    return;
+  }
   if (when.toolsList) {
     const m = await p.request('tools/list', {});
     expectMatch(where, m.result.tools, then.data);
