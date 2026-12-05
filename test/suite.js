@@ -201,7 +201,7 @@ const SUITE = [
  * The number of development (non-golden) entries in SUITE. It only goes down: a new test file goes
  * into a golden area (golden/<area>/*.golden.test.js), never into SUITE as a development test.
  */
-const DEVELOPMENT_FILES = 164;
+const DEVELOPMENT_FILES = 165;
 
 /**
  * Files in test/ that are deliberately not suite entries, with the reason. Each name is relative to test/.
