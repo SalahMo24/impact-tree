@@ -26,10 +26,14 @@ jobs:
 
       - run: npm run typecheck
 
-      - run: npm run test:smoke
+      # The smoke files outside the suite (test/suite.js EXCLUDED); `npm run test:smoke` also runs
+      # test/loading.test.js, which `npm test` below runs here anyway.
+      - run: node --test test/review-findings-smoke.test.js test/review-preview-smoke.test.js
 
       # The suite analyses the synthetic repository test/fixture-repo.js builds from its own
       # literals, so the run needs no clone of another project and no network. With CI set,
       # a stage that finds nothing to check fails instead of skipping.
       # `npm test` is the parallel runner (test/run.js, full tier); it exits 1 on any failure or hang.
-      - run: npm test
+      # Four at once, one per vCPU of the hosted runner; the runner's default (half the CPUs)
+      # would give 2 here.
+      - run: npm test -- --concurrency 4
