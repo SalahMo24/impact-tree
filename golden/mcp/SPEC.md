@@ -67,6 +67,42 @@ Ids (change ids, card ids) are opaque: scenarios take them from `list_cards`, ne
   those reasons, from the closed sets below, `[]` when there is none (a scope note on a complete
   answer has its code too). The text of a reason is not a promise. A headless TypeScript answer never gives `unclassified`.
 
+## Go, Python, Java and C# without an editor (`language-scenarios.js`)
+
+Headless, these languages are read by syntax-only indexes: every caller answer is a lower bound.
+
+- **R-MCP-60** callers_of lists the callers the language's own rules resolve (imports and their
+  aliases, typed receivers, constructors, overloads by argument count, partial classes, top-level
+  code), each with its call lines, test callers `test: true`; a look-alike elsewhere (a shadowing
+  local, another package or namespace, a string or comment) is not a caller. The answer is
+  `complete: false` with `syntax-only-index` (Go, Python, Java: also `syntax-only`).
+- **R-MCP-61** A call the index cannot follow is named by its code, beside any callers it found:
+  a value use `referenced-as-value`; an interface, override or property `dispatch-not-followed`;
+  a call matching several declarations (build-tag variants, overloads) `ambiguous-match`, listed
+  for each; untyped receivers `unresolved-receivers`; calls the language makes itself (protocol
+  methods, factories, implicit `super()`) `implicit-calls-not-listed`; generated members (Lombok)
+  `generated-not-read`; an inactive `#if` branch `files-not-indexed`.
+- **R-MCP-62** find_references lists call sites only: `referencesAreCallSitesOnly: true` with
+  `references-call-sites-only`.
+- **R-MCP-63** Impact paths end at the language's entry points: Go `func main` (`main`, named by
+  its package folder) and `mux.HandleFunc` routes, Python route decorators, C# controller actions
+  (`http`); C# top-level statements end `top-unidentified` (`app-start`). Java has no entry rules:
+  the walk says `no-entry-rules`.
+- **R-MCP-64** Change kinds: `body`, `required-param`, `optional-param`, `param-removed`,
+  `type-changed` (Go receiver `T` to `*T`, variadic, `ref`/`out`, `params`), `return-changed`,
+  `new-throw` (a Python `raise`, a Java `throws`), `access-changed` (narrowed, or `static`
+  removed), `async-changed`, C# `default-changed`; a new function is `body`, a removed one
+  `deleted`. Widening access, removing `virtual`, a Python default value and a respelled
+  annotation (`Optional[int]` / `int | None`) are no kind of their own; a doc-comment-only edit is
+  no change.
+- **R-MCP-65** Files a language leaves out are never changes: generated (Go `.pb.go` and the
+  `Code generated … DO NOT EDIT.` header, Python `_pb2.py`, Java `build/generated-sources`, C#
+  `.g.cs` and `.Designer.cs`), vendored or test data (Go `vendor/`, `testdata/`), virtualenvs, C#
+  `obj/`. Generated files are still read for calls. Tests follow each language's convention
+  (`_test.go`, `test_*.py` and `conftest.py`, `src/test/`, a `*.Tests` project).
+- **R-MCP-66** get_change gives a changed function's base and head signatures, kinds, callers
+  with their call state, and the tests that reach it.
+
 ## Checks and write-back without an editor
 
 - **R-MCP-30** check_evidence: `ok: true` when the line or a neighbour (±1) calls the callee, else

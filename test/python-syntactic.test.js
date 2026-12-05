@@ -4,7 +4,7 @@
 // symbols, and the provider's `prepareSyntactic` hook, which the CLI and the no-checkout
 // preview use: changed functions and their kinds from the text, callers from a syntax-only
 // index (A8: src/languages/python/syntactic-index.js; its own rules are in
-// test/python-syntactic-index.test.js), never "no callers" or "no impact".
+// golden/mcp/languages/python.js), never "no callers" or "no impact".
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
