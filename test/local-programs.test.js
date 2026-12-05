@@ -151,7 +151,7 @@ const {
     run(sb, ['fetch', '-q', 'origin', 'main:refs/remotes/origin/main']);
     run(origin, ['checkout', '-q', 'main']); write(origin, { 'later.txt': 'x\n' });
     const tip = commit(origin);
-    const r = resolveBase(makeGit(sb), 'main', { fetch: true });
+    const r = await resolveBase(makeGit(sb), 'main', { fetch: true });
     check('sync fetch updates the remote-tracking ref', r.sha === tip, `${r.sha.slice(0, 8)} vs ${tip.slice(0, 8)}`);
     write(origin, { 'later2.txt': 'x\n' });
     const tip2 = commit(origin);
