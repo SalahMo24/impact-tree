@@ -23,14 +23,52 @@ function createReadiness(vscode, session, { log, getScratchDir = () => null, clo
   // a language for a target, and cleared with `indexing` in the same `finally`.
   /** @type {string|null} */
   let waitingFor = null;
+  // Told when `waitingFor` is set: the target is chosen after git answers (off this thread),
+  // so the progress may already show TypeScript's wording and must be shown again.
+  /** @type {Set<() => void>} */
+  const serverListeners = new Set();
+  const setWaitingFor = (/** @type {string|null} */ label) => {
+    if (label === waitingFor) return;
+    waitingFor = label;
+    for (const listener of [...serverListeners]) {
+      try { listener(); } catch (e) { log(`an indexing-server listener failed: ${e && e.message}`); }
+    }
+  };
 
   // Warming needs a real symbol position in a file the server will have to load anyway.
   // Each language in registry order (TypeScript first) that has changed files and a
   // `warmUpTarget` is asked in turn until one gives a target; a language whose answer
-  // fails is logged and passed over. Never rejects.
-  async function warmTarget(repo, services) {
+  // fails is logged and passed over. Never rejects. `changed` is the changed files when the
+  // caller has them (a run's first result); otherwise git is asked, off this thread.
+  /** @param {string} repo @param {any} services @param {string[]} [changed] Repository-relative, none deleted. */
+  async function warmTarget(repo, services, changed) {
+    const { isSourcePath } = require('../engine/diff');
+    const paths = (changed || await changedFromGit(repo)) || [];
+    const files = paths.filter((p) => isSourcePath(p));
+    const { registeredLanguages, languageFor } = require('../languages/index');
+    for (const language of registeredLanguages()) {
+      if (!language.warmUpTarget) continue;
+      const own = files.filter((p) => languageFor(p) === language);
+      if (!own.length) continue;
+      // Set before the first wait, so the progress shown from now on names this server.
+      setWaitingFor(language.serverLabel || null);
+      try {
+        const target = await language.warmUpTarget({ repo, files: own, services: services || null, log });
+        if (target) return target;
+      } catch (e) {
+        log(`warm-up: no ${language.displayName} target — ${e && e.message ? e.message : e}`);
+      }
+    }
+    setWaitingFor(null);
+    return null;
+  }
+
+  // The branch's changed files (merge base to HEAD, none deleted), or null when git cannot
+  // say. Git runs off the extension host's thread: this warm-up runs beside the analysis.
+  /** @param {string} repo @returns {Promise<string[]|null>} */
+  async function changedFromGit(repo) {
     const { makeGit, resolveBase } = require('../engine/git');
-    const { changedFiles, isSourcePath } = require('../engine/diff');
+    const { changedFilesAsync } = require('../engine/diff');
     const git = makeGit(repo);
     const cfg = vscode.workspace.getConfiguration('impactTree');
     // No base remote (an ambiguous choice or a bad setting): nothing to warm; the
@@ -39,28 +77,14 @@ function createReadiness(vscode, session, { log, getScratchDir = () => null, clo
     if (baseRemote.name === null) return null;
     let baseSha;
     try {
-      const b = resolveBase(git, cfg.get('baseBranch', ''), { fetch: false, allowLocal: true, remote: baseRemote.name });
-      baseSha = git.mergeBase(b.sha, 'HEAD') || b.sha;
+      const b = await resolveBase(git, cfg.get('baseBranch', ''), { fetch: false, allowLocal: true, remote: baseRemote.name });
+      baseSha = (await git.async.mergeBase(b.sha, 'HEAD')) || b.sha;
     } catch { return null; }
     // A file no config claims still warms the server: it opens an inferred project.
-    const files = changedFiles(git, baseSha, 'HEAD', null)
-      .filter((f) => isSourcePath(f.path) && f.status !== 'deleted');
-    const { registeredLanguages, languageFor } = require('../languages/index');
-    for (const language of registeredLanguages()) {
-      if (!language.warmUpTarget) continue;
-      const own = files.filter((f) => languageFor(f.path) === language).map((f) => f.path);
-      if (!own.length) continue;
-      // Set before the first wait, so the progress shown from now on names this server.
-      waitingFor = language.serverLabel || null;
-      try {
-        const target = await language.warmUpTarget({ repo, files: own, services: services || null, log });
-        if (target) return target;
-      } catch (e) {
-        log(`warm-up: no ${language.displayName} target — ${e && e.message ? e.message : e}`);
-      }
-    }
-    waitingFor = null;
-    return null;
+    try {
+      const changed = await changedFilesAsync(git, baseSha, 'HEAD', null);
+      return changed.filter((f) => f.status !== 'deleted').map((f) => f.path);
+    } catch { return null; }
   }
 
   function ensureResolver() {
@@ -86,7 +110,8 @@ function createReadiness(vscode, session, { log, getScratchDir = () => null, clo
   // the language server reports none, so no percentage is, or may be, derived from it.
   let indexing = false;
 
-  function ensureReady(progress) {
+  /** @param {any} [progress] @param {string[]} [changed] As `warmTarget`'s. */
+  function ensureReady(progress, changed) {
     if (session.readyPromise) return session.readyPromise;
     const prepare = (async () => {
       const say = (m) => { if (progress) progress.report({ message: m }); log(`  · ${m}`); };
@@ -98,7 +123,7 @@ function createReadiness(vscode, session, { log, getScratchDir = () => null, clo
         say('indexing the workspace (first run only)');
         indexing = true;
         try {
-          const t = await warmTarget(repo, resolver.services);
+          const t = await warmTarget(repo, resolver.services, changed);
           if (t) {
             const ok = await resolver.warmUp(t.file, t.pos);
             if (!ok) log('language server still loading after the warm-up; caller searches wait for it one at a time, and any that time out are retried once it answers');
@@ -121,7 +146,12 @@ function createReadiness(vscode, session, { log, getScratchDir = () => null, clo
     return prepare;
   }
 
-  return { ensureReady, ensureResolver, warmTarget, isIndexing: () => indexing, indexingServer: () => (indexing ? waitingFor : null) };
+  /** Calls `listener` when the server the warm-up waits for changes. @param {() => void} listener */
+  const onDidChangeIndexingServer = (listener) => {
+    serverListeners.add(listener);
+    return { dispose: () => serverListeners.delete(listener) };
+  };
+  return { ensureReady, ensureResolver, warmTarget, isIndexing: () => indexing, indexingServer: () => (indexing ? waitingFor : null), onDidChangeIndexingServer };
 }
 
 module.exports = { createReadiness };

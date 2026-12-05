@@ -75,6 +75,7 @@ const SUITE = [
   { file: 'test/prepared-hierarchies.test.js', tier: 'quick' },  // 0.2s
   { file: 'test/local-symbols.test.js', tier: 'quick' },  // 2.3s
   { file: 'test/local-diff.test.js', tier: 'full' },  // 55.0s
+  { file: 'test/git-async.test.js', tier: 'quick' },
   { file: 'test/local-programs.test.js', tier: 'full' },  // 32.4s
   { file: 'test/syntax-regressions.test.js', tier: 'quick' },  // 0.8s
   { file: 'test/remote-regressions.test.js', tier: 'quick' },  // 1.2s

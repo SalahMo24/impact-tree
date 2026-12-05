@@ -4,7 +4,7 @@ const path = require('path');
 const { makeGit, resolveBaseAsync } = require('./git');
 const { createDiffIndex } = require('./diff-index');
 const {
-  changedFiles, allHunks, hunkDiffArgs, wholeFileRange, isTestPath, isSourcePath,
+  allHunks, allHunksAsync, changedFilesAsync, hunkDiffArgs, wholeFileRange, isTestPath, isSourcePath,
 } = require('./diff');
 const { languageFor, registeredLanguages } = require('../languages');
 const { batchPaths } = require('./cmdline');
@@ -25,21 +25,32 @@ const { MODE_LABELS, modeLabel } = require('./mode-labels');
 // limit (Windows: 32,767 characters for the whole line). A rename's two paths always
 // travel in the same batch: git can only pair them when both are in the pathspec.
 function rangesFor(git, baseSha, headRev, files, { maxChars, deletionsOut, changesOut } = {}) {
-  const groups = files.map((f) => (f.oldPath && f.oldPath !== f.path ? [f.oldPath, f.path] : [f.path]));
   const out = {};
-  for (const batch of batchPaths(hunkDiffArgs(baseSha, headRev), groups, maxChars)) {
+  for (const batch of rangeBatches(baseSha, headRev, files, maxChars)) {
     Object.assign(out, allHunks(git, baseSha, headRev, batch, deletionsOut, changesOut));
   }
   return out;
 }
+/** As `rangesFor`, with git off the caller's thread; the batches run one after another. */
+async function rangesForAsync(git, baseSha, headRev, files, { maxChars, deletionsOut, changesOut } = {}) {
+  const out = {};
+  for (const batch of rangeBatches(baseSha, headRev, files, maxChars)) {
+    Object.assign(out, await allHunksAsync(git, baseSha, headRev, batch, deletionsOut, changesOut));
+  }
+  return out;
+}
+function rangeBatches(baseSha, headRev, files, maxChars) {
+  const groups = files.map((f) => (f.oldPath && f.oldPath !== f.path ? [f.oldPath, f.path] : [f.path]));
+  return batchPaths(hunkDiffArgs(baseSha, headRev), groups, maxChars);
+}
 
 // Each mode pins the diff base through the same call: (git, opts, warnings) -> { ref, sha, notes }.
 // `branch` and `pr` share one strategy. A new mode has to name its own; it cannot inherit this one by falling through.
-function headBase(git) {
-  return { ref: 'HEAD', sha: git.revParse('HEAD'), notes: [] };
+async function headBase(git) {
+  return { ref: 'HEAD', sha: await git.async.revParse('HEAD'), notes: [] };
 }
 
-function checkpointBase(git, opts) {
+async function checkpointBase(git, opts) {
   if (!opts.checkpoint) {
     // The extension never gets here (its session asks for a checkpoint first); this guards
     // the CLI and any other caller, and carries the code so they can tell it from a bug.
@@ -49,7 +60,7 @@ function checkpointBase(git, opts) {
   }
   // `rev-parse <40 hex>` echoes any well-formed sha back, existing or not, so a stale
   // checkpoint surfaced as a raw `git diff` failure. Ask for a commit specifically.
-  const sha = git.revParse(`${opts.checkpoint}^{commit}`);
+  const sha = await git.async.revParse(`${opts.checkpoint}^{commit}`);
   if (!sha) {
     const err = new Error(`checkpoint ${String(opts.checkpoint).slice(0, 12)} is not a commit in this repository — record a new checkpoint`);
     err.code = 'NO_CHECKPOINT';
@@ -58,10 +69,10 @@ function checkpointBase(git, opts) {
   return { ref: opts.checkpoint, sha, notes: [] };
 }
 
-function missingMergeBase(git, ref) {
+async function missingMergeBase(git, ref) {
   // Falling back to the base TIP diffed every commit the base gained since the
   // branch point, in reverse -- other people's work shown as this branch deleting it.
-  const shallow = git.isShallow();
+  const shallow = await git.async.isShallow();
   const err = new Error(shallow
     ? `no common ancestor of ${ref} and HEAD in this clone — it is shallow, so the branch point was never fetched. Run 'git fetch --unshallow' (or fetch with more depth) and refresh.`
     : `${ref} and HEAD share no history — a branch diff against it is meaningless. Choose another base branch.`);
@@ -75,8 +86,8 @@ async function branchMergeBase(git, opts, warnings) {
     remote: opts.remote || 'origin',
   });
   warnings.push(...resolved.notes);
-  const mergeBase = git.mergeBase(resolved.sha, 'HEAD');
-  if (!mergeBase) throw missingMergeBase(git, resolved.ref);
+  const mergeBase = await git.async.mergeBase(resolved.sha, 'HEAD');
+  if (!mergeBase) throw await missingMergeBase(git, resolved.ref);
   return { ...resolved, sha: mergeBase };
 }
 
@@ -432,11 +443,16 @@ async function analyze(repo, opts = {}) {
   // local run). A language's own per-run caches are its provider's to clear.
   clearVirtualText();
 
-  const base = await cfg.resolveBase(git, opts, warnings);
+  // The base and the worktree's state (tracked changes and untracked files from one
+  // `git status`) are independent: asked together, off the extension host's thread.
+  // When both fail, the base's error is the one reported, as when they ran in turn.
+  const [baseAnswer, worktreeAnswer] = await Promise.allSettled([cfg.resolveBase(git, opts, warnings), git.async.worktreeStatus()]);
+  if (baseAnswer.status === 'rejected') throw baseAnswer.reason;
+  if (worktreeAnswer.status === 'rejected') throw worktreeAnswer.reason;
+  const base = baseAnswer.value;
+  const worktree = worktreeAnswer.value;
   throwIfCancelled(signal);
 
-  // Tracked changes and untracked files from one `git status`.
-  const worktree = git.worktreeStatus();
   const dirty = worktree.dirty;
 
   const { effectiveMode, effectiveCfg } = resolveEffectiveMode(mode, cfg, dirty, opts.onDirty, warnings);
@@ -447,7 +463,7 @@ async function analyze(repo, opts = {}) {
   // which untracked files are intent-to-add: a file untracked at snapshot time and
   // unchanged since is then not reported as deleted, and every untracked file reaches the
   // diff itself, so none is appended afterwards. Owner: this block; removed in `finally`
-  // (the block is synchronous, so a cancellation cannot interleave).
+  // (nothing in it checks for cancellation, so it always reaches the `finally`).
   const viaIndex = mode === 'checkpoint' && headRev === null;
   const diffIndex = viaIndex ? createDiffIndex(repo, { tempDir: opts.tempDir }) : null;
   const deletions = {};
@@ -456,10 +472,10 @@ async function analyze(repo, opts = {}) {
   try {
     const diffGit = diffIndex ? makeGit(repo, { objectDirs: opts.objectDirs, env: diffIndex.env }) : git;
     untracked = new Set(viaIndex ? [] : worktree.untracked);
-    everything = includeUntrackedFiles(changedFiles(diffGit, base.sha, headRev, null), untracked, headRev);
+    everything = includeUntrackedFiles(await changedFilesAsync(diffGit, base.sha, headRev, null), untracked, headRev);
     ({ files, byLanguage } = changedSourceByLanguage(everything));
     const trackedForDiff = files.filter((f) => !f.untracked);
-    ranges = trackedForDiff.length ? rangesFor(diffGit, base.sha, headRev, trackedForDiff, { deletionsOut: deletions, changesOut: hunkHeaders }) : {};
+    ranges = trackedForDiff.length ? await rangesForAsync(diffGit, base.sha, headRev, trackedForDiff, { deletionsOut: deletions, changesOut: hunkHeaders }) : {};
   } finally {
     if (diffIndex) diffIndex.dispose();
   }
@@ -478,7 +494,7 @@ async function analyze(repo, opts = {}) {
     .map((f) => [f.path, diffLinesFromChanges(hunkHeaders[f.path], f.status)]));
   // every base-side blob in one process, not a `git show` per file. Changed tests and
   // sources outside a project are included: review identities need their base side too.
-  const baseTexts = git.showMany(base.sha, everything
+  const baseTexts = await git.async.showMany(base.sha, everything
     .filter((f) => f.status !== 'added' && isSourcePath(f.path)).map((f) => f.oldPath || f.path));
 
   const relOf = (abs) => path.relative(repo, abs).split(path.sep).join('/');
@@ -813,4 +829,4 @@ function createImpactWalkerFor(repo, git, plans, config, signal, warnings) {
   return createImpactWalker({ repo, facts, limits: config === true ? undefined : config, signal });
 }
 
-module.exports = { analyze, MODES, modeLabel, rangesFor, withoutUntrackedCallers };
+module.exports = { analyze, MODES, modeLabel, rangesFor, rangesForAsync, withoutUntrackedCallers };

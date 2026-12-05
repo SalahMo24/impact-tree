@@ -36,7 +36,7 @@ test('no base set: the remote\'s default branch (master here), sync and async', 
   const git = makeGit(clone);
   assert.equal(remoteDefaultBranch(git, 'origin'), 'master');
   for (const spec of [undefined, '']) {
-    const r = resolveBase(git, spec);
+    const r = await resolveBase(git, spec);
     assert.equal(r.ref, 'origin/master');
     assert.equal(r.sha, tip);
   }
@@ -45,26 +45,26 @@ test('no base set: the remote\'s default branch (master here), sync and async', 
   assert.ok(a.notes.some((n) => /fetched origin\/master/.test(n)), a.notes.join('; '));
 });
 
-test('no origin/HEAD recorded: main, else master, if the remote has it', (t) => {
+test('no origin/HEAD recorded: main, else master, if the remote has it', async (t) => {
   const { tmp, clone } = cloneOf('master');
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   run(clone, ['remote', 'set-head', 'origin', '--delete']);
   const git = makeGit(clone);
   assert.equal(remoteDefaultBranch(git, 'origin'), 'master');
-  assert.equal(resolveBase(git, '').ref, 'origin/master');
+  assert.equal((await resolveBase(git, '')).ref, 'origin/master');
 });
 
-test('a base set explicitly is used as given; a missing one names the remote\'s default', (t) => {
+test('a base set explicitly is used as given; a missing one names the remote\'s default', async (t) => {
   const { tmp, clone } = cloneOf('master');
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const git = makeGit(clone);
-  assert.throws(() => resolveBase(git, 'main'), /cannot resolve origin\/main\..*origin's default branch is master: set impactTree\.baseBranch to master/);
+  await assert.rejects(resolveBase(git, 'main'), /cannot resolve origin\/main\..*origin's default branch is master: set impactTree\.baseBranch to master/);
 });
 
-test('a main-default remote is unchanged', (t) => {
+test('a main-default remote is unchanged', async (t) => {
   const { tmp, clone, tip } = cloneOf('main');
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
-  const r = resolveBase(makeGit(clone), '');
+  const r = await resolveBase(makeGit(clone), '');
   assert.equal(r.ref, 'origin/main');
   assert.equal(r.sha, tip);
 });
