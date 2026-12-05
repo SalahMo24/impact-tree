@@ -369,7 +369,7 @@ async function prepareSyntactic(ctx) {
     : indexRepository(ctx, changed);
   const { isTestFile } = require('../../engine/diff');
   const resolver = {
-    ...createSyntacticResolver(idx, /** @type {any} */ ({ isTestPath: (/** @type {string} */ file) => isTestFile(ctx.repo, file) })),
+    ...createSyntacticResolver(idx, /** @type {any} */ ({ isTestPath: (/** @type {string} */ file) => isTestFile(ctx.repo, file), indexCode: 'syntax-only' })),
     // The syntax-only answers are lower bounds, so a blast radius counted from them is one too.
     callersLowerBound: true,
   };

@@ -2369,18 +2369,24 @@ function createCsharpSyntacticIndex(sources, {
 
   /**
    * @param {{ file: string, className?: string|null, name: string, pos?: number }} target
-   * @returns {{ callers: import('../types').SyntacticCaller[], incompleteReason: string|null }}
+   * @returns {{ callers: import('../types').SyntacticCaller[], incompleteReason: string|null, incompleteCodes: string[] }}
+   *   `incompleteCodes`: one code per reason (src/engine/reason-codes.js, CALLER_CODES).
    */
   function callersOfWithStatus(target) {
     const def = targetDef(target.file, target.pos, target.className || null, target.name);
     /** @type {string[]} */
     const reasons = [];
-    if (partial) reasons.push(scopeNote(), 'the files outside the pull request were not read');
-    if (!def) return { callers: [], incompleteReason: [scopeNote(), 'the member was not found in the indexed files'].join('; ') };
+    /** @type {string[]} */
+    const codes = [];
+    /** @param {string} code @param {string} text */
+    const add = (code, text) => { reasons.push(text); codes.push(code); };
+    if (partial) { add('syntax-only', scopeNote()); add('pr-files-only', 'the files outside the pull request were not read'); }
+    if (!def) return { callers: [], incompleteReason: [scopeNote(), 'the member was not found in the indexed files'].join('; '), incompleteCodes: ['syntax-only', 'symbol-not-found'] };
     if (def.member === 'operator' || def.member === 'conversion' || def.member === 'top-level' || ((def.member === 'property' || def.member === 'indexer') && (def.explicit || !def.type))) {
-      return { callers: [], incompleteReason: [...reasons, `not computed: callers of a C# ${def.member === 'top-level' ? 'file\'s top-level statements' : def.member} are not searched yet`].join('; ') };
+      add('not-computed', `not computed: callers of a C# ${def.member === 'top-level' ? 'file\'s top-level statements' : def.member} are not searched yet`);
+      return { callers: [], incompleteReason: reasons.join('; '), incompleteCodes: codes };
     }
-    if (def.member === 'property' || def.member === 'indexer') return propertyCallers(def, reasons);
+    if (def.member === 'property' || def.member === 'indexer') return propertyCallers(def, reasons, codes);
     let valueUses = 0;
     let ambiguous = 0;
     const through = throughOf(def);
@@ -2395,26 +2401,26 @@ function createCsharpSyntacticIndex(sources, {
     }
     for (const x of through.sites) sites.push({ rec: x.rec, use: x.use, label: { via: x.via, name: x.name } });
     const callers = rowsOf(sites);
-    reasons.push(...dispatchReasons(def, through));
-    if (def.extension && def.type && def.type.typeParams.size) reasons.push('an extension method of a generic type: calls written as `x.' + def.name + '(…)` are not resolved');
-    if (def.mods.has('partial') || (def.type && def.type.generated) || def.attributes.some((a) => GENERATED_ATTRIBUTES.has(a.replace(/Attribute$/, '')))) reasons.push('generated or partial members are not read');
+    for (const r of dispatchReasons(def, through)) add('dispatch-not-followed', r);
+    if (def.extension && def.type && def.type.typeParams.size) add('unresolved-receivers', 'an extension method of a generic type: calls written as `x.' + def.name + '(…)` are not resolved');
+    if (def.mods.has('partial') || (def.type && def.type.generated) || def.attributes.some((a) => GENERATED_ATTRIBUTES.has(a.replace(/Attribute$/, '')))) add('generated-not-read', 'generated or partial members are not read');
     const isCtor = def.member === 'constructor' || def.member === 'primary-constructor';
     if (isCtor && def.type) {
-      if (def.min === 0 && !def.type.sealed && def.type.kind !== 'struct') reasons.push('a constructor without arguments: a derived constructor\'s implicit base call is not listed');
-      if (def.member === 'primary-constructor' && def.type.kind === 'record') reasons.push('a record\'s primary constructor: deconstruction, `with` and patterns are not followed');
-      if (/Attribute$/.test(def.type.simple)) reasons.push('attribute usages are not read');
+      if (def.min === 0 && !def.type.sealed && def.type.kind !== 'struct') add('implicit-calls-not-listed', 'a constructor without arguments: a derived constructor\'s implicit base call is not listed');
+      if (def.member === 'primary-constructor' && def.type.kind === 'record') add('implicit-calls-not-listed', 'a record\'s primary constructor: deconstruction, `with` and patterns are not followed');
+      if (/Attribute$/.test(def.type.simple)) add('generated-not-read', 'attribute usages are not read');
       const target = (usesByName.get('new <new()>') || []).filter(({ rec, use }) => arityMatches(def, use.argc) && resolveUse(rec, use) === 'unresolved').length;
-      if (target) reasons.push(`${target} target-typed \`new(…)\` call(s) whose type is not written`);
+      if (target) add('implicit-calls-not-listed', `${target} target-typed \`new(…)\` call(s) whose type is not written`);
     }
-    if (def.file.ui && !def.mods.has('private')) reasons.push('Razor/XAML calls are not read');
+    if (def.file.ui && !def.mods.has('private')) add('generated-not-read', 'Razor/XAML calls are not read');
     const inIf = hiddenInIf.get(def.name) || 0;
-    if (inIf) reasons.push(`${inIf} use(s) of the name \`${def.name}\` in code under an inactive \`#if\` branch (read with no symbols defined): calls there are not resolved`);
+    if (inIf) add('files-not-indexed', `${inIf} use(s) of the name \`${def.name}\` in code under an inactive \`#if\` branch (read with no symbols defined): calls there are not resolved`);
     const inSkipped = hiddenInSkipped.get(def.name) || 0;
-    if (inSkipped) reasons.push(`${inSkipped} use(s) of the name \`${def.name}\` in C# file(s) that were not indexed (over ${MAX_FILE_BYTES / 1024 / 1024} MiB, or not readable as C#)`);
-    if (!partial && unreadSkipped + notIndexed) reasons.push(`${unreadSkipped + notIndexed} C# file(s) could not be read: calls there are not seen`);
-    if (valueUses) reasons.push(`used as a method group ${valueUses} time(s): calls through that delegate cannot be followed`);
-    if (ambiguous) reasons.push(`${ambiguous} call(s) match several overloads with the same number of arguments: each such call is listed for every one of them`);
-    return { callers, incompleteReason: reasons.length ? reasons.join('; ') : null };
+    if (inSkipped) add('files-not-indexed', `${inSkipped} use(s) of the name \`${def.name}\` in C# file(s) that were not indexed (over ${MAX_FILE_BYTES / 1024 / 1024} MiB, or not readable as C#)`);
+    if (!partial && unreadSkipped + notIndexed) add('files-not-indexed', `${unreadSkipped + notIndexed} C# file(s) could not be read: calls there are not seen`);
+    if (valueUses) add('referenced-as-value', `used as a method group ${valueUses} time(s): calls through that delegate cannot be followed`);
+    if (ambiguous) add('ambiguous-match', `${ambiguous} call(s) match several overloads with the same number of arguments: each such call is listed for every one of them`);
+    return { callers, incompleteReason: reasons.length ? reasons.join('; ') : null, incompleteCodes: codes };
   }
 
   /**
@@ -2486,9 +2492,10 @@ function createCsharpSyntacticIndex(sources, {
 
   /**
    * The reads and writes of a property or indexer on receivers the index typed (C-D4): always
-   * incomplete. @param {DefRec} def @param {string[]} reasons @returns {{ callers: import('../types').SyntacticCaller[], incompleteReason: string }}
+   * incomplete. @param {DefRec} def @param {string[]} reasons @param {string[]} codes one per reason
+   * @returns {{ callers: import('../types').SyntacticCaller[], incompleteReason: string, incompleteCodes: string[] }}
    */
-  function propertyCallers(def, reasons) {
+  function propertyCallers(def, reasons, codes) {
     /** @type {Map<string, import('../types').SyntacticCaller>} */
     const out = new Map();
     let unresolved = 0;
@@ -2509,8 +2516,9 @@ function createCsharpSyntacticIndex(sources, {
     }
     const what = def.member === 'indexer' ? 'an indexer: element accesses' : 'a property: reads and writes';
     reasons.push(`${what} are listed only on receivers the index typed; through an interface, a base or an override, object initializers, patterns and reflection they are not followed`);
-    if (unresolved) reasons.push(`${unresolved} use(s) of the name on a receiver that could not be resolved`);
-    return { callers: [...out.values()], incompleteReason: reasons.join('; ') };
+    codes.push('dispatch-not-followed');
+    if (unresolved) { reasons.push(`${unresolved} use(s) of the name on a receiver that could not be resolved`); codes.push('unresolved-receivers'); }
+    return { callers: [...out.values()], incompleteReason: reasons.join('; '), incompleteCodes: codes };
   }
 
   // Cache: count of unresolved calls by name, built on first use (owner, lifetime: the index's).

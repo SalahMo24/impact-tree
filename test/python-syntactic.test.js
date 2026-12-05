@@ -15,7 +15,6 @@ const { analyze } = require('../src/engine/analyze');
 const { analyzeRemote } = require('../src/engine/analyze-remote');
 const { clearVirtualText } = require('../src/engine/textpos');
 const { collectPythonSymbols, pythonOutline, pythonProvider } = require('../src/languages/python/provider');
-const { isSyntaxOnlyReason } = require('../src/engine/resolver-not-computed');
 const models = require('../src/views/changes/tree-row-models');
 const texts = require('./python-symbols/texts');
 const recorded = require('./python-symbols/recorded.json');
@@ -164,7 +163,8 @@ const USER_PY = 'from m import body, C\n\ndef run():\n    c = C()\n    c.keep(1)
 const assertSyntaxOnly = (c) => {
   assert.notEqual(c.callerState, 'none', `${c.key}: never "no callers"`);
   assert.equal(c.callersComplete, false, c.key);
-  assert.ok(isSyntaxOnlyReason(c.callersIncompleteReason), c.callersIncompleteReason);
+  assert.ok(c.callersIncompleteCodes.includes('syntax-only'), c.callersIncompleteReason);
+  assert.match(c.callersIncompleteReason, /^Python callers from syntax only: /);
   assert.match(c.callersIncompleteReason, /untyped receivers and dynamic calls are not resolved/);
   assert.notEqual(c.testState, 'uncovered', 'never "no test"');
 };
@@ -284,7 +284,7 @@ test('a preview reads Python from the fetched text: kinds, callers from the PR\'
   assert.equal(by.body.testState, 'covered');
   assert.equal(by['C.keep'].callerState, 'unknown');
   const tsRow = r.allChanged.find((c) => c.relPath === 'src/a.ts');
-  assert.ok(tsRow && !isSyntaxOnlyReason(tsRow.callersIncompleteReason), 'TypeScript keeps its own caller search');
+  assert.ok(tsRow && !(tsRow.callersIncompleteCodes || []).includes('syntax-only'), 'TypeScript keeps its own caller search');
   const by2 = Object.fromEntries(r.otherFiles.map((f) => [f.path, f.notAnalysed]));
   assert.equal(by2['tests/test_m.py'], undefined, 'a Python test is listed as a test, not as not analysed');
   assert.equal('pkg/m.py' in by2, false);
@@ -297,9 +297,9 @@ test('a preview reads Python from the fetched text: kinds, callers from the PR\'
   // Expanding a Python caller asks the Python index, not TypeScript's.
   const expanded = await r.resolver.incomingWithStatus(by.body.callers[0].file, by.body.callers[0].pos);
   assert.equal(expanded.complete, false);
-  assert.ok(isSyntaxOnlyReason(expanded.reason), expanded.reason);
+  assert.ok(expanded.codes.includes('syntax-only'), expanded.reason);
   const tsExpanded = await r.resolver.incomingWithStatus(tsRow.file, tsRow.namePos);
-  assert.ok(!isSyntaxOnlyReason(tsExpanded.reason));
+  assert.ok(!(tsExpanded.codes || []).includes('syntax-only'));
   clearVirtualText();
 });
 

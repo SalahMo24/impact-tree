@@ -3,7 +3,12 @@
 //
 // tier 'quick' = measured under about 5 s (pure logic, small fixtures); 'full' = everything, and the
 // only tier for the heavy files (real git plus TypeScript analysis). `npm run test:quick` runs the
-// quick tier. The // comments give each file's wall time when measured with 4 files running at once;
+// quick tier. tier 'golden' = the golden suite under golden/ (docs/GOLDEN_TESTS_PLAN.md): black-box
+// scenarios through the public entry points; `npm run golden` runs it, `npm test` includes it.
+//
+// Every other entry is a development test: kept while no golden area replaces it, and deleted in the
+// change that does. DEVELOPMENT_FILES below is a ratchet: it equals the number of development
+// entries, so adding one fails the runner, and deleting one means lowering it. The // comments give each file's wall time when measured with 4 files running at once;
 // re-measure after a large change (test/.timings.json holds the latest local numbers).
 //
 // heapMb: the child gets --max-old-space-size=<heapMb>. Unit: megabytes. Default: node's own limit.
@@ -19,7 +24,7 @@ const path = require('node:path');
  * @typedef {object} SuiteEntry
  * @property {string} file repo-relative path, run with cwd = repo root
  * @property {number} [heapMb] --max-old-space-size for the child, megabytes
- * @property {'quick'|'full'} tier
+ * @property {'quick'|'full'|'golden'} tier
  */
 
 /** @type {SuiteEntry[]} */
@@ -189,8 +194,14 @@ const SUITE = [
   { file: 'test/review-menus.test.js', tier: 'quick' },  // 0.1s
   { file: 'test/keep-resolvers.test.js', tier: 'quick' },
   { file: 'test/mcp-server.test.js', tier: 'quick' },
-  { file: 'test/mcp-checkout.test.js', tier: 'full' },
+  { file: 'golden/mcp/mcp.golden.test.js', tier: 'golden' },  // 13s
 ];
+
+/**
+ * The number of development (non-golden) entries in SUITE. It only goes down: a new test file goes
+ * into a golden area (golden/<area>/*.golden.test.js), never into SUITE as a development test.
+ */
+const DEVELOPMENT_FILES = 165;
 
 /**
  * Files in test/ that are deliberately not suite entries, with the reason. Each name is relative to test/.
@@ -237,7 +248,8 @@ function checkCoverage(testDir) {
   for (const entry of SUITE) {
     if (listed.has(entry.file)) problems.push(`${entry.file} is listed twice in SUITE`);
     listed.set(entry.file, entry);
-    if (entry.tier !== 'quick' && entry.tier !== 'full') problems.push(`${entry.file} has tier ${JSON.stringify(entry.tier)}`);
+    if (entry.tier !== 'quick' && entry.tier !== 'full' && entry.tier !== 'golden') problems.push(`${entry.file} has tier ${JSON.stringify(entry.tier)}`);
+    if ((entry.tier === 'golden') !== entry.file.startsWith('golden/')) problems.push(`${entry.file}: golden files, and only they, live under golden/ with tier 'golden'`);
     if (!fs.existsSync(path.join(testDir, '..', entry.file))) problems.push(`${entry.file} is listed in SUITE but does not exist`);
   }
   const onDisk = fs.readdirSync(testDir).filter((name) => name.endsWith('.js') && fs.statSync(path.join(testDir, name)).isFile());
@@ -247,6 +259,12 @@ function checkCoverage(testDir) {
     if (!inSuite && !excluded) problems.push(`test/${name} is in neither SUITE nor EXCLUDED: add it to test/suite.js`);
     if (inSuite && excluded) problems.push(`test/${name} is in both SUITE and EXCLUDED`);
   }
+  const development = SUITE.filter((e) => e.tier !== 'golden').length;
+  if (development > DEVELOPMENT_FILES) problems.push(`SUITE has ${development} development test files; at most ${DEVELOPMENT_FILES}. New tests are golden scenarios (golden/<area>/), not development test files`);
+  if (development < DEVELOPMENT_FILES) problems.push(`SUITE has ${development} development test files: lower DEVELOPMENT_FILES in test/suite.js to ${development}`);
+  for (const file of goldenFiles(path.join(testDir, '..', 'golden'))) {
+    if (!listed.has(file)) problems.push(`${file} is a golden test file not listed in SUITE: add it with tier 'golden'`);
+  }
   for (const name of Object.keys(EXCLUDED)) {
     // A name in a subdirectory (a dev script under lsp-harness/) is not a suite candidate; it only has to exist.
     const exists = name.includes('/') ? fs.existsSync(path.join(testDir, name)) : onDisk.includes(name);
@@ -255,4 +273,24 @@ function checkCoverage(testDir) {
   return problems;
 }
 
-module.exports = { SUITE, EXCLUDED, checkCoverage };
+/**
+ * The golden test files on disk, repo-relative.
+ * @param {string} dir absolute path of golden/
+ * @returns {string[]}
+ */
+function goldenFiles(dir) {
+  if (!fs.existsSync(dir)) return [];
+  /** @type {string[]} */
+  const out = [];
+  const walk = (/** @type {string} */ d) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.name.endsWith('.golden.test.js')) out.push(path.relative(path.join(dir, '..'), p).split(path.sep).join('/'));
+    }
+  };
+  walk(dir);
+  return out;
+}
+
+module.exports = { SUITE, EXCLUDED, checkCoverage, DEVELOPMENT_FILES };

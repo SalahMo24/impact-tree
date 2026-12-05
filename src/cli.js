@@ -4,7 +4,12 @@ const path = require('path');
 const { analyze, MODES, modeLabel } = require('./engine/analyze');
 const { buildCards } = require('./engine/cards');
 const { blastText } = require('./cli/cli-format');
-const { isNotComputedReason, isSyntaxOnlyReason } = require('./engine/resolver-not-computed');
+const { CALLER_CODES } = require('./engine/reason-codes');
+/** Whether a change's caller search carries a reason code. @param {any} c @param {string} code */
+const hasCode = (c, code) => (c.callersIncompleteCodes || []).includes(code);
+// Not computed, and not within a syntax-only search (whose scope note leads the reason).
+/** @param {any} c */
+const notComputed = (c) => hasCode(c, CALLER_CODES.NOT_COMPUTED) && !hasCode(c, CALLER_CODES.SYNTAX_ONLY);
 
 const argv = process.argv.slice(2);
 // `mcp` is its own mode with its own arguments and help: the server for AI agents.
@@ -95,9 +100,9 @@ for (const f of result.findings) {
     f.stale.slice(0, 8).forEach((s) => console.log(`         ⚠ ${s.label}   ${rel(s.file)}${s.via && s.text ? `   (${s.text})` : ''}`));
     if (f.stale.length > 8) console.log(`         +${f.stale.length - 8} more`);
     if (f.callersComplete === false) console.log(`      ? ${missingNote(f)}`);
-  } else if (isNotComputedReason(f.callersIncompleteReason)) {
+  } else if (notComputed(f)) {
     console.log(`      ? callers ${f.callersIncompleteReason}`);
-  } else if (f.callerState === 'unknown' && isSyntaxOnlyReason(f.callersIncompleteReason)) {
+  } else if (f.callerState === 'unknown' && hasCode(f, CALLER_CODES.SYNTAX_ONLY)) {
     console.log(`      ? no caller found within the scope searched, and ${missingNote(f)}`);
   } else if (f.callersSearchFailed === true) {
     console.log(`      ? caller search failed: ${f.callersIncompleteReason || 'no reason given'}`);
@@ -139,7 +144,7 @@ H('④ TEST REACHABILITY');
 console.log(`  uncovered (no test within ${result.reachDepth} caller level(s)): ${result.untested.length}   unknown: ${result.testUnknown.length}   callers-unknown: ${result.unknownCallers.length}`);
 result.untested.forEach((c) => console.log(`  ⚠ ${c.label}   ${rel(c.file)}:${c.startLine}`));
 result.testUnknown.forEach((c) => console.log(`  ? ${c.label}   ${rel(c.file)}:${c.startLine}  (not proven untested: ${c.testReachIncompleteReason})`));
-result.unknownCallers.forEach((c) => console.log(`  ? ${c.label}   ${rel(c.file)}:${c.startLine}  (${isNotComputedReason(c.callersIncompleteReason) ? `callers ${c.callersIncompleteReason}` : isSyntaxOnlyReason(c.callersIncompleteReason) ? `callers unknown: ${c.callersIncompleteReason}` : 'value-passed, not called'})`));
+result.unknownCallers.forEach((c) => console.log(`  ? ${c.label}   ${rel(c.file)}:${c.startLine}  (${notComputed(c) ? `callers ${c.callersIncompleteReason}` : hasCode(c, CALLER_CODES.SYNTAX_ONLY) ? `callers unknown: ${c.callersIncompleteReason}` : 'value-passed, not called'})`));
 
 // A file of a known language that was not analysed is not a file with no impact: say so.
 const notAnalysedFiles = result.otherFiles.filter((f) => f.notAnalysed);

@@ -12,6 +12,11 @@ How the owner wants work planned, delegated and verified.
 - A test file over ~5–10 s is too slow. Build test repositories from the template helpers
   (`test/local-repo.js`, `test/extension-env.js`), keep fixtures small, pin `lib`/`types: []`/
   `skipLibCheck` in fixture tsconfigs.
+- Merged tests are golden scenarios (docs/GOLDEN_TESTS_PLAN.md, `golden/<area>/`): rows through the
+  public entry point only, each with an id, a name and the SPEC.md requirement it proves. Tests you
+  write to build or check a change are development tests: they stay on the branch and are deleted
+  before merge. `test/suite.js` refuses a new development test file (the DEVELOPMENT_FILES ratchet);
+  when a golden area replaces old files, delete them in the same change and lower the ratchet.
 - Exploratory experiments stay small: about 3–6 agent runs, reuse earlier results as the
   baseline, scale up only when a decision depends on it.
 

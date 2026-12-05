@@ -8,7 +8,9 @@
 // preview gives a function whose callers it cannot see, so nothing reads as "no callers",
 // "uncovered" or a blast radius of zero.
 
-/** The words every not-computed reason starts with, so a surface can tell it from a search's. */
+const { CALLER_CODES } = require('./reason-codes');
+
+/** The words every not-computed reason starts with (surfaces read the code `not-computed`). */
 const NOT_COMPUTED = 'not computed';
 
 /**
@@ -17,30 +19,20 @@ const NOT_COMPUTED = 'not computed';
  */
 const notComputedReason = (language) => `${NOT_COMPUTED}: ${language} callers need its language server; open the repository in the editor to find them`;
 
-/** @param {unknown} reason @returns {boolean} Whether a caller reason is a not-computed one. */
-const isNotComputedReason = (reason) => typeof reason === 'string' && reason.startsWith(`${NOT_COMPUTED}:`);
-
 /**
  * A resolver that searches nothing. `callersNotComputed` carries the reason, so the
  * pipeline marks blast radii as not computed rather than counting zero callers.
  * @param {string} reason From `notComputedReason`.
  */
 function createNotComputedResolver(reason) {
+  const codes = [CALLER_CODES.NOT_COMPUTED];
   return Object.freeze({
     callersNotComputed: reason,
-    callerState: async () => ({ state: /** @type {'unknown'} */ ('unknown'), callers: [], complete: false, reason }),
+    callerState: async () => ({ state: /** @type {'unknown'} */ ('unknown'), callers: [], complete: false, reason, codes }),
     incoming: async () => [],
-    incomingWithStatus: async () => ({ callers: [], complete: false, reason }),
+    incomingWithStatus: async () => ({ callers: [], complete: false, reason, codes }),
     stats: () => ({}),
   });
 }
 
-/**
- * Whether a caller reason is a syntax-only index's scope note (src/languages/python/
- * syntactic-index.js, A8): `<Language> callers from syntax only: <scope>; …`. Such an answer
- * was searched, within that scope, and is never complete.
- * @param {unknown} reason @returns {boolean}
- */
-const isSyntaxOnlyReason = (reason) => typeof reason === 'string' && /^\w+ callers from syntax only: /.test(reason);
-
-module.exports = { createNotComputedResolver, notComputedReason, isNotComputedReason, isSyntaxOnlyReason };
+module.exports = { createNotComputedResolver, notComputedReason };

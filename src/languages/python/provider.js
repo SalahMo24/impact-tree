@@ -556,7 +556,7 @@ async function prepareSyntactic(ctx) {
     })
     : indexRepository(ctx, changed);
   const { isTestFile } = require('../../engine/diff');
-  const shared = createSyntacticResolver(idx, /** @type {any} */ ({ isTestPath: (/** @type {string} */ file) => isTestFile(ctx.repo, file) }));
+  const shared = createSyntacticResolver(idx, /** @type {any} */ ({ isTestPath: (/** @type {string} */ file) => isTestFile(ctx.repo, file), indexCode: 'syntax-only' }));
   const resolver = {
     ...shared,
     // A Python class is not built by a DI container: an `__init__` with no caller found is

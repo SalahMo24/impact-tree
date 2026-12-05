@@ -9,7 +9,8 @@
 // Options:
 //   --concurrency N   Child processes at once. Unit: processes. Default: max(1, min(6, CPUs / 2)).
 //   --serial          Same as --concurrency 1.
-//   --tier quick|full quick = the quick tier only; full = every file. Default: full.
+//   --tier quick|full|golden quick = the quick tier only; golden = the golden suite only (golden/);
+//                     full = every file. Default: full.
 //   --only SUBSTRING  Keep only manifest files whose path contains SUBSTRING (repeatable).
 //   NAME…             Bare arguments are --only values: `npm run t -- entry-points drive-guards`.
 //   --file PATH       Run an ad-hoc file instead of the manifest (repeatable); it is not timed.
@@ -81,7 +82,7 @@ function positiveInt(name, text, max) {
 
 /**
  * @param {string[]} argv arguments after the script name
- * @returns {{concurrency:number, tier:'quick'|'full', only:string[], files:string[], deadlineS:number, verbose:boolean}}
+ * @returns {{concurrency:number, tier:'quick'|'full'|'golden', only:string[], files:string[], deadlineS:number, verbose:boolean}}
  * @throws {Error} on an unknown flag or a bad value
  */
 function parseArgs(argv) {
@@ -96,7 +97,7 @@ function parseArgs(argv) {
     else if (flag === '--serial') opts.concurrency = 1;
     else if (flag === '--tier') {
       const tier = value();
-      if (tier !== 'quick' && tier !== 'full') throw new Error(`--tier must be quick or full, got ${JSON.stringify(tier)}`);
+      if (tier !== 'quick' && tier !== 'full' && tier !== 'golden') throw new Error(`--tier must be quick, full or golden, got ${JSON.stringify(tier)}`);
       opts.tier = tier;
     } else if (flag === '--only') opts.only.push(value());
     else if (flag === '--file') opts.files.push(value());
@@ -380,7 +381,7 @@ async function main() {
   if (opts.files.length > 0) {
     entries = opts.files.map((file) => ({ file }));
   } else {
-    entries = SUITE.filter((e) => opts.tier === 'full' || e.tier === 'quick');
+    entries = SUITE.filter((e) => opts.tier === 'full' || e.tier === opts.tier);
     if (opts.only.length > 0) entries = entries.filter((e) => opts.only.some((s) => e.file.includes(s)));
   }
   if (entries.length === 0) {

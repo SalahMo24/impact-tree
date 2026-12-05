@@ -80,6 +80,8 @@ function impactOf(env, members) {
   const ends = {};
   /** @type {Map<string, number>} */
   const reasons = new Map();
+  /** @type {Set<string>} */
+  const codes = new Set();
   /** @type {any[]} */
   const top = [];
   let walked = 0;
@@ -94,6 +96,7 @@ function impactOf(env, members) {
     for (const e of p.entries || []) entries.set(`${e.type}|${e.name}`, { type: e.type, name: e.name, ...(e.caveat ? { caveat: e.caveat } : {}), file: e.file, depth: e.depth, via: e.via, ...(e.hops ? { hops: e.hops } : {}) });
     for (const [k, v] of Object.entries((p.summary && p.summary.ends) || {})) ends[k] = (ends[k] || 0) + /** @type {number} */ (v);
     for (const r of p.incompleteReasons || []) reasons.set(r, (reasons.get(r) || 0) + 1);
+    for (const k of p.incompleteCodes || []) codes.add(k);
     for (const t of p.topPaths || []) top.push({ from: id, ...t });
   }
   const rank = (/** @type {any} */ t) => (t.throughStale ? 0 : 10) + (t.end === 'entry' ? 0 : 1);
@@ -106,6 +109,8 @@ function impactOf(env, members) {
     complete: walked === members.length && complete === walked,
     reasons: [...(walked < members.length ? [`${members.length - walked} member(s) have no impact paths (deleted or not walked)`] : []),
       ...[...reasons.entries()].sort((a, b) => b[1] - a[1]).map(([r, n]) => `${r} (×${n})`)],
+    // The codes of those reasons (WALK_CODES and CALLER_CODES, src/engine/reason-codes.js).
+    reasonCodes: [...(walked < members.length ? ['not-walked'] : []), ...codes],
   };
 }
 

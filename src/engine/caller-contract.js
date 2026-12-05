@@ -29,6 +29,8 @@
  * @property {CallerRow[]} callers
  * @property {boolean} complete
  * @property {string} [reason] Present whenever `complete` is false.
+ * @property {string[]} [codes] With `reason`: one code per reason, from `CALLER_CODES`
+ *   (src/engine/reason-codes.js). A producer that gives none reads as `unclassified`.
  * @property {boolean} [retryable] True when the search did not finish because the language
  *   server did not answer in time or was not ready; the same query may succeed later.
  * @property {boolean} [emptyMayHideFailure] True when the language says an empty answer may
@@ -55,6 +57,7 @@
  * @property {CallerRow[]} callers Empty unless `state` is `'resolved'`.
  * @property {boolean} complete
  * @property {string} [reason] Present whenever `complete` is false.
+ * @property {string[]} [codes] As in CallerAnswer.
  * @property {boolean} [retryable] As in CallerAnswer.
  * @property {boolean} [emptyMayHideFailure] As in CallerAnswer.
  * @property {string} [notice] As in CallerAnswer.
