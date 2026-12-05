@@ -34,6 +34,6 @@ jobs:
       # literals, so the run needs no clone of another project and no network. With CI set,
       # a stage that finds nothing to check fails instead of skipping.
       # `npm test` is the parallel runner (test/run.js, full tier); it exits 1 on any failure or hang.
-      # Four at once, one per vCPU of the hosted runner; the runner's default (half the CPUs)
+      # Three at once (measured against two and four on the 4-vCPU hosted runner); the default (half the CPUs)
       # would give 2 here.
-      - run: npm test -- --concurrency 4
+      - run: npm test -- --concurrency 3
