@@ -14,6 +14,7 @@ const { seedRoots, nestedIds, blastRadius, buildTree } = require('./forest');
 const { readLineOfOffset, clearVirtualText } = require('./textpos');
 const { classifyCallSiteUpdates, classifyCallerUpdateState } = require('./call-sites');
 const { searchFailedWithoutCallers } = require('./caller-contract');
+const { CALLER_CODES, callerCodesOf } = require('./reason-codes');
 const { mapLimit } = require('./concurrency');
 const { validateConcurrency, validateReachDepth } = require('./settings');
 const { throwIfCancelled, isAnalysisCancelled } = require('./cancellation');
@@ -555,12 +556,13 @@ async function analyze(repo, opts = {}) {
           cs = await resolver.callerState(c.file, c.namePos, { isConstructor: c.isConstructor });
         } catch (e) {
           threw = true;
-          cs = { state: 'unknown', callers: [], complete: false, reason: (e && e.message) || 'caller resolution failed' };
+          cs = { state: 'unknown', callers: [], complete: false, reason: (e && e.message) || 'caller resolution failed', codes: [CALLER_CODES.RESOLUTION_THREW] };
           warnings.push(`caller resolution failed for ${c.label} (${c.relPath}): ${e && e.message}`);
         }
         c.callerState = cs.state;
         c.callersComplete = cs.complete === true;
         c.callersIncompleteReason = c.callersComplete ? null : cs.reason ?? null;
+        c.callersIncompleteCodes = callerCodesOf(cs);
         // The language server did not answer in time: the editor retries these once it is up.
         c.callersRetryable = !c.callersComplete && cs.retryable === true;
         // The search failed and found nothing: a caller retry that answers rebuilds the row
@@ -662,9 +664,10 @@ async function analyze(repo, opts = {}) {
         for (const c of changed) {
           const lang = languageFor(c.relPath || relOf(c.file));
           const wide = lang && languageWide.get(lang.id);
-          if (!wide || (typeof c.callersIncompleteReason === 'string' && c.callersIncompleteReason.includes(wide.reason))) continue;
+          if (!wide || (c.callersIncompleteCodes || []).includes(CALLER_CODES.LANGUAGE_WIDE) || (typeof c.callersIncompleteReason === 'string' && c.callersIncompleteReason.includes(wide.reason))) continue;
           c.callersComplete = false;
           c.callersIncompleteReason = [wide.reason, c.callersIncompleteReason].filter(Boolean).join('; ');
+          c.callersIncompleteCodes = [CALLER_CODES.LANGUAGE_WIDE, ...(c.callersIncompleteCodes || []).filter((x) => x !== CALLER_CODES.UNCLASSIFIED)];
           answerNotices.set(wide.notice, (answerNotices.get(wide.notice) || 0) + 1);
         }
       }

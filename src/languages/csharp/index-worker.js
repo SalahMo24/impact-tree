@@ -62,7 +62,7 @@ function handle(message) {
   }
   if (message.kind === 'callersOfWithStatus') {
     const answer = index.callersOfWithStatus(message.arg);
-    return { callers: answer.callers.map(plainRow), incompleteReason: answer.incompleteReason };
+    return { callers: answer.callers.map(plainRow), incompleteReason: answer.incompleteReason, incompleteCodes: [...(answer.incompleteCodes || [])] };
   }
   if (message.kind === 'directCallersOf') return index.directCallersOf(message.arg).map(plainRow);
   if (message.kind === 'missedCallersOf') {

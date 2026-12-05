@@ -29,6 +29,7 @@ const { realClock } = require('../engine/clock');
 const { z } = require('zod');
 const { createImpactTools } = require('./tools');
 const { ToolError } = require('./paging');
+const { ERROR_CODES } = require('../engine/reason-codes');
 const { createCodeWatch } = require('./code-watch');
 const { RELOAD_EXIT_CODE, SUPERVISED_ENV } = require('./supervisor');
 
@@ -269,10 +270,10 @@ const chooseWithTool = (repos) => `call select_repository with the repository to
 async function findRepoFor({ cwd, sdk, toplevel = repoToplevel, editorRepos, now = () => realClock.now(), workspaceFolders = process.env.WORKSPACE_FOLDER_PATHS }) {
   const fromWindow = workspaceRepos(workspaceFolders, toplevel);
   if (fromWindow.length === 1) return { repo: fromWindow[0], from: 'the editor window\'s workspace folder' };
-  if (fromWindow.length > 1) throw new ToolError(`the editor window has several git repositories; ${chooseWithTool(fromWindow)}`);
+  if (fromWindow.length > 1) throw new ToolError(`the editor window has several git repositories; ${chooseWithTool(fromWindow)}`, ERROR_CODES.REPOSITORY_AMBIGUOUS);
   const fromRoots = await rootRepos(sdk, toplevel);
   if (fromRoots.repos.length === 1) return { repo: fromRoots.repos[0], from: 'the agent\'s workspace folder' };
-  if (fromRoots.repos.length > 1) throw new ToolError(`the agent's workspace has several git repositories; ${chooseWithTool(fromRoots.repos)}`);
+  if (fromRoots.repos.length > 1) throw new ToolError(`the agent's workspace has several git repositories; ${chooseWithTool(fromRoots.repos)}`, ERROR_CODES.REPOSITORY_AMBIGUOUS);
   const listEditors = editorRepos || (() => require('./bridge-client').liveEditorRepos());
   const editors = listEditors().filter((e) => toplevel(e.repo) === e.repo);
   if (editors.length === 1) return { repo: editors[0].repo, from: 'the only editor window with Impact Tree open' };
@@ -280,10 +281,10 @@ async function findRepoFor({ cwd, sdk, toplevel = repoToplevel, editorRepos, now
     const asked = editors.filter((e) => e.askedAt !== null && now() - e.askedAt >= 0 && now() - e.askedAt <= ASKED_RECENTLY_MS)
       .sort((a, b) => /** @type {number} */ (b.askedAt) - /** @type {number} */ (a.askedAt));
     if (asked.length) return { repo: asked[0].repo, from: 'the editor window where "Analyse with my agent" was pressed last' };
-    throw new ToolError(`more than one editor window has Impact Tree open; ${chooseWithTool(editors.map((e) => e.repo))}`);
+    throw new ToolError(`more than one editor window has Impact Tree open; ${chooseWithTool(editors.map((e) => e.repo))}`, ERROR_CODES.REPOSITORY_AMBIGUOUS);
   }
   throw new ToolError(`${notRepoMessage(cwd)}. Also tried: ${fromRoots.note}; no editor window has Impact Tree open. `
-    + `If you know the repository, ${chooseWithTool([])}`);
+    + `If you know the repository, ${chooseWithTool([])}`, ERROR_CODES.NO_REPOSITORY);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -480,7 +481,7 @@ function startServer(config) {
   async function checkReview() {
     if (codeChanged()) {
       if (onOutdated) { log('the extension\'s code changed: exiting so the supervisor restarts on the new code'); onOutdated(); }
-      throw new ToolError(OUTDATED_MESSAGE);
+      throw new ToolError(OUTDATED_MESSAGE, ERROR_CODES.SERVER_OUTDATED);
     }
     // With --base the editor's base does not matter; its context is read only for list_cards.
     const ctx = options.base ? null : await editorContext();
@@ -515,15 +516,16 @@ function startServer(config) {
       lane = turn.catch(() => undefined);
       checked = await turn;
     } catch (e) {
-      return errorResult(e instanceof Error ? e.message : String(e));
+      if (!(e instanceof ToolError)) log(`review check failed: ${e && /** @type {Error} */ (e).stack}`);
+      return errorResult(e instanceof Error ? e.message : String(e), e instanceof ToolError ? e.code : ERROR_CODES.INTERNAL);
     }
     if (name === 'submit_cards' && args && args.review) {
       // Cards written from facts handed over with the prompt: when they are for the review the
       // editor shows now, a dropped analysis is simply made again by the call below.
       const refused = await stampRefusal(args.review, checked.ctx);
-      if (refused) return errorResult(refused);
+      if (refused) return errorResult(refused, ERROR_CODES.REVIEW_MISMATCH);
     } else if (checked.notice && name !== 'list_cards') {
-      return errorResult(checked.notice);
+      return errorResult(checked.notice, ERROR_CODES.REVIEW_MOVED);
     }
     const res = /** @type {any} */ (await callTool(ready, name, args));
     if (name !== 'list_cards' || res.isError || !prepared || !preparedFor) return res;
@@ -664,7 +666,7 @@ function createSdkServer(ready, selectRepository, invoke = (name, args) => callT
         const out = await selectRepository(String(args.repo));
         return { content: [{ type: /** @type {const} */ ('text'), text: JSON.stringify(out) }], structuredContent: out };
       } catch (e) {
-        return errorResult(e instanceof Error ? e.message : String(e));
+        return errorResult(e instanceof Error ? e.message : String(e), e instanceof ToolError ? e.code : ERROR_CODES.INTERNAL);
       }
     });
   }
@@ -678,20 +680,27 @@ function createSdkServer(ready, selectRepository, invoke = (name, args) => callT
 async function callTool(ready, name, args) {
   let impl;
   try { impl = await ready(); } catch (e) {
-    if (e instanceof ToolError) return errorResult(e.message);
-    return errorResult(`The analysis failed: ${(e && /** @type {Error} */ (e).message) || e}`);
+    if (e instanceof ToolError) return errorResult(e.message, e.code);
+    return errorResult(`The analysis failed: ${(e && /** @type {Error} */ (e).message) || e}`, ERROR_CODES.ANALYSIS_FAILED);
   }
   try {
     const out = await impl.call(name, args);
     return { content: [{ type: /** @type {const} */ ('text'), text: JSON.stringify(out) }], structuredContent: out };
   } catch (e) {
     if (!(e instanceof ToolError)) log(`tool ${name} failed: ${e && /** @type {Error} */ (e).stack}`);
-    return errorResult(e instanceof Error ? e.message : String(e));
+    return errorResult(e instanceof Error ? e.message : String(e), e instanceof ToolError ? e.code : ERROR_CODES.INTERNAL);
   }
 }
 
-/** @param {string} text */
-const errorResult = (text) => ({ content: [{ type: /** @type {const} */ ('text'), text }], isError: true });
+/**
+ * An error result: the message as text, and `{ error: { code, message } }` as
+ * structuredContent so an agent decides on the code (ERROR_CODES), not on the words.
+ * @param {string} text @param {string} code
+ */
+const errorResult = (text, code) => {
+  const out = { error: { code, message: text } };
+  return { content: [{ type: /** @type {const} */ ('text'), text }], structuredContent: out, isError: true };
+};
 
 // ---------------------------------------------------------------------------------------
 // Command line

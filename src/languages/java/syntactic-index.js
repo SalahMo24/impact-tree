@@ -1012,12 +1012,15 @@ function createJavaSyntacticIndex(sources, { root = '', scope = 'the indexed fil
 
   /**
    * @param {{ file: string, className?: string|null, name: string, pos?: number }} target
-   * @returns {{ callers: import('../types').SyntacticCaller[], incompleteReason: string }}
+   * @returns {{ callers: import('../types').SyntacticCaller[], incompleteReason: string, incompleteCodes: string[] }}
    */
   function callersOfWithStatus(target) {
     const def = targetDef(target.file, target.pos, target.className || null, target.name);
     const reasons = [scopeNote()];
-    if (!def) return { callers: [], incompleteReason: `${reasons[0]}; the method was not found in the indexed files` };
+    const codes = ['syntax-only'];
+    /** @param {string} code @param {string} text */
+    const add = (code, text) => { reasons.push(text); codes.push(code); };
+    if (!def) return { callers: [], incompleteReason: `${reasons[0]}; the method was not found in the indexed files`, incompleteCodes: ['syntax-only', 'symbol-not-found'] };
     /** @type {Map<string, import('../types').SyntacticCaller>} */
     const out = new Map();
     let valueUses = 0;
@@ -1039,17 +1042,17 @@ function createJavaSyntacticIndex(sources, { root = '', scope = 'the indexed fil
       if (!out.has(id)) out.set(id, { file: rec.file, label: owner ? owner.label : t ? t.path.join('.') : path.posix.basename(rec.rel), pos: owner ? owner.namePos : t ? t.namePos : 0, callSites: [] });
       /** @type {any} */ (out.get(id)).callSites.push({ start: use.pos, end: use.end });
     }
-    if (def.type && (generated(def.type) || def.annotations.some((a) => PROCESSOR_ANNOTATIONS.has(a)))) reasons.push(GENERATED_REASON);
+    if (def.type && (generated(def.type) || def.annotations.some((a) => PROCESSOR_ANNOTATIONS.has(a)))) add('generated-not-read', GENERATED_REASON);
     if (overridable(def)) {
-      reasons.push(`${def.inInterface ? 'an interface method' : 'an overridable method'}: calls are matched by the receiver's written type, so a call written on a supertype or another implementation may run it, and a listed call may run an override${superCalls ? ` (${superCalls} call(s) to the ${supers.map((s) => /** @type {TypeRec} */ (s.type).simple).join(', ')} declaration it overrides)` : ''}`);
+      add('dispatch-not-followed', `${def.inInterface ? 'an interface method' : 'an overridable method'}: calls are matched by the receiver's written type, so a call written on a supertype or another implementation may run it, and a listed call may run an override${superCalls ? ` (${superCalls} call(s) to the ${supers.map((s) => /** @type {TypeRec} */ (s.type).simple).join(', ')} declaration it overrides)` : ''}`);
     } else if (!def.type) {
-      reasons.push('a method of an anonymous or enum-constant body: it is reached through its supertype\'s method, which is not followed');
+      add('dispatch-not-followed', 'a method of an anonymous or enum-constant body: it is reached through its supertype\'s method, which is not followed');
     }
-    if (def.isCtor && def.type && def.arity === 0 && def.type.kind === 'class' && !def.type.final) reasons.push(IMPLICIT_SUPER_REASON);
-    if (valueUses) reasons.push(`referenced as a method reference ${valueUses} time(s) (\`X::${def.isCtor ? 'new' : def.name}\`), so its calls through that value cannot be followed`);
-    if (ambiguous) reasons.push(`${ambiguous} call(s) match several overloads with the same number of arguments: each such call is listed for every one of them`);
-    if (partialPackages) reasons.push('the files outside the pull request were not read');
-    return { callers: [...out.values()], incompleteReason: reasons.join('; ') };
+    if (def.isCtor && def.type && def.arity === 0 && def.type.kind === 'class' && !def.type.final) add('implicit-calls-not-listed', IMPLICIT_SUPER_REASON);
+    if (valueUses) add('referenced-as-value', `referenced as a method reference ${valueUses} time(s) (\`X::${def.isCtor ? 'new' : def.name}\`), so its calls through that value cannot be followed`);
+    if (ambiguous) add('ambiguous-match', `${ambiguous} call(s) match several overloads with the same number of arguments: each such call is listed for every one of them`);
+    if (partialPackages) add('pr-files-only', 'the files outside the pull request were not read');
+    return { callers: [...out.values()], incompleteReason: reasons.join('; '), incompleteCodes: codes };
   }
 
   // Cache: count of unresolved calls by name, built on first use (owner, lifetime: the index's).

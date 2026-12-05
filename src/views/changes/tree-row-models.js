@@ -111,10 +111,15 @@ function describeUnknownCallers(change) {
   if (change.callerState === 'di') return 'it is built by a DI container, so its callers are not visible';
   const reason = change.callersIncompleteReason;
   if (INCOMPLETE_REASON_TEXT[reason]) return `it is ${INCOMPLETE_REASON_TEXT[reason]}`;
-  // From engine/resolver-not-computed.js: no search ran (a language read from its text).
-  if (typeof reason === 'string' && reason.startsWith('not computed:')) return `its callers are ${reason}`;
-  // From a syntax-only index (src/languages/python/syntactic-index.js): a scoped search.
-  if (typeof reason === 'string' && / callers from syntax only: /.test(reason)) return `no caller was found within the scope searched (${reason})`;
+  const codes = Array.isArray(change.callersIncompleteCodes) ? change.callersIncompleteCodes : [];
+  // An editor-only producer gives no codes yet (`unclassified`): its text is read, until it does.
+  const text = typeof reason === 'string' && (codes.length === 0 || codes.includes('unclassified'));
+  const syntaxOnly = codes.includes('syntax-only') || (text && / callers from syntax only: /.test(reason));
+  const notComputed = !syntaxOnly && (codes.includes('not-computed') || (text && reason.startsWith('not computed:')));
+  // No search ran (a member or language whose callers are not searched).
+  if (notComputed && typeof reason === 'string') return `its callers are ${reason}`;
+  // A syntax-only index (src/languages/<lang>/syntactic-index.js): a scoped search.
+  if (syntaxOnly && typeof reason === 'string') return `no caller was found within the scope searched (${reason})`;
   // From engine/unseen-users.js: already a clause.
   if (typeof reason === 'string' && reason.startsWith('used in ')) return `it is ${reason}`;
   // A provider deadline or a server still loading: say what happened, not the command name.

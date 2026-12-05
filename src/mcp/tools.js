@@ -18,6 +18,7 @@ const path = require('path');
 const { z } = require('zod');
 const { languageFor } = require('../languages');
 const { ToolError, intArg, paged, fitObject, MAX_PAGE_SIZE, MAX_PAGE, DEFAULT_PAGE_SIZE } = require('./paging');
+const { ERROR_CODES, LOCATION_CODES, CALLER_CODES, callerCodesOf } = require('../engine/reason-codes');
 const {
   validateSubmission, checkEvidence, isRelativePath, lineStarts, escapeRe, MAX_LINE, IDENTIFIER,
   BEHAVIOUR_KINDS, MAX_WHAT_CHARS, MAX_ATTENTION,
@@ -100,7 +101,8 @@ const locShape = {
  * @param {(relPath: string, oldPath: string|undefined) => string|null} [ctx.diffOf] Unified diff text of one file.
  * @param {string[]} [ctx.notes] Analysis-wide limits to report (startup caps).
  * @param {import('./code-source').CodeSource} [ctx.source] Code at the PR head and base, for
- *   get_source, list_files and search_code; without it those tools say they are not available.
+ *   get_source, list_files and search_code. The server always gives one; only the instance it
+ *   builds for the tool definitions has none, and that one is never called.
  * @param {(kind: 'cards'|'callers', normalised: any, agent?: { model?: string }) => Promise<{ stored: boolean, reason?: string, errors?: string[] }>} [ctx.forward]
  *   `agent.model`: the model the agent says it is, for the editor's usage counts only.
  *   Hands a checked submission to the editor; absent when no editor is connected.
@@ -163,7 +165,7 @@ function addCardTools(tools, env) {
           seamsWith: [...new Set(seamsOf(env, c.id).flatMap((/** @type {any} */ s) => s.clusters).filter((/** @type {string} */ k) => k !== c.id))].slice(0, MAX_SEAMS_SHOWN),
           mergeHints: env.hints.filter((/** @type {any} */ h) => h.clusters.includes(c.id) && h.strength >= 1).slice(0, 3)
             .map((/** @type {any} */ h) => ({ cards: h.clusters, strength: h.strength })),
-          impactReasons: im.complete ? [] : im.reasons.slice(0, 2),
+          impactReasons: im.complete ? [] : im.reasons.slice(0, 2), impactReasonCodes: im.complete ? [] : im.reasonCodes,
         };
       });
       return paged({ pr: { base: env.result.base && env.result.base.ref, changed: env.changes.size, cards: env.allCards.length }, limits: env.notes }, 'cards', items, args);
@@ -176,7 +178,7 @@ function addCardTools(tools, env) {
     inputSchema: z.object({ id: z.string().min(1).max(100).describe('Card id from list_cards, such as K3.'), ...pageShape }).strict(),
     run: async (args) => {
       const c = env.cardById.get(String(args.id));
-      if (!c) throw new ToolError(`unknown card id ${args.id}; call list_cards for the ids`);
+      if (!c) throw new ToolError(`unknown card id ${args.id}; call list_cards for the ids`, ERROR_CODES.UNKNOWN_ID);
       const im = impactOf(env, c.members || []);
       const mergeHints = env.hints.filter((/** @type {any} */ h) => h.clusters.includes(c.id)).slice(0, MAX_HINTS_SHOWN)
         .map((/** @type {any} */ h) => ({ cards: h.clusters, strength: h.strength, evidence: (h.evidence || []).slice(0, 6) }));
@@ -184,7 +186,7 @@ function addCardTools(tools, env) {
         id: c.id, kind: c.kind, label: c.label, files: (c.files || []).slice(0, MAX_FILES_SHOWN), module: c.module, stats: c.stats,
         mirrored: (c.mirrorMembers || []).length ? { count: c.mirrorMembers.length, of: c.mirrorOf } : null,
         moved: c.moved || [], generated: c.generated || null, hub: !!c.hub,
-        impact: im, complete: im.complete, reasons: im.reasons,
+        impact: im, complete: im.complete, reasons: im.reasons, reasonCodes: im.reasonCodes,
         seams: seamsOf(env, c.id).slice(0, MAX_SEAMS_SHOWN).map((/** @type {any} */ s) => ({ type: s.type, cards: s.clusters, at: s.at, viaCount: s.viaCount, types: s.types })),
         mergeHints,
       };
@@ -203,8 +205,8 @@ function addCardTools(tools, env) {
 /** @param {Env} env @param {string} id */
 function getChange(env, id) {
   const c = env.changes.get(id);
-  if (!c) throw new ToolError(`unknown change id ${id}`);
-  if (c.deletedFn) return { id, label: c.label, file: c.relPath, deleted: true, baseSig: c.baseSig || c.sig || null, complete: false, reasons: ['former callers of a deleted function are not searched'] };
+  if (!c) throw new ToolError(`unknown change id ${id}`, ERROR_CODES.UNKNOWN_ID);
+  if (c.deletedFn) return { id, label: c.label, file: c.relPath, deleted: true, baseSig: c.baseSig || c.sig || null, complete: false, reasons: ['former callers of a deleted function are not searched'], reasonCodes: [CALLER_CODES.DELETED_NOT_SEARCHED] };
   const callers = (c.callers || []).map((/** @type {any} */ x) => ({
     label: x.label, file: env.rel(x.file), line: env.lineAt(x.file, x.pos), test: !!x.test, callState: x.callState || null,
     callSiteLines: (x.callSites || []).slice(0, 5).map((/** @type {any} */ s) => env.lineAt(x.file, s.start)),
@@ -221,8 +223,10 @@ function getChange(env, id) {
     tests: { state: c.testState, found: c.tests || [], incompleteReason: c.testReachIncompleteReason || null },
     impactPaths: env.paths[id] || null,
     complete: c.callersComplete === true, reasons: c.callersComplete ? [] : [c.callersIncompleteReason || 'callers may be missing'],
+    reasonCodes: c.callersComplete ? [] : (c.callersIncompleteCodes || [CALLER_CODES.UNCLASSIFIED]),
+    // No caller retry runs in the MCP server (only the editor's session retries), so the
+    // engine's flag is final here.
     ...(callerSearchFailedNow(c) ? { searchFailed: true } : {}),
-    ...(c.callersSearchFailed === true && c.callerRetryPending === true ? { retryPending: true } : {}),
   });
 }
 
@@ -243,35 +247,37 @@ function locate(env, args) {
   const name = args.name;
   const file = env.abs(relPath);
   const text = env.readText(file);
-  if (text === null) throw new ToolError(`cannot read ${relPath} at the PR head`);
+  if (text === null) throw new ToolError(`cannot read ${relPath} at the PR head`, ERROR_CODES.FILE_NOT_FOUND);
   const starts = lineStarts(text);
   if (line > starts.length) throw new ToolError(`${relPath} has ${starts.length} lines`);
   const lineText = text.slice(starts[line - 1], line < starts.length ? starts[line] - 1 : text.length);
   const m = new RegExp(`(?<![\\w$])${escapeRe(name)}(?![\\w$])`).exec(lineText);
-  if (!m) throw new ToolError(`${name} is not on line ${line} of ${relPath}: ${lineText.trim().slice(0, 120)}`);
+  if (!m) throw new ToolError(`${name} is not on line ${line} of ${relPath}: ${lineText.trim().slice(0, 120)}`, ERROR_CODES.NAME_NOT_ON_LINE);
   const lang = langOf(file);
-  const { unit, reasons } = unitFor(env, file, lang);
-  return { file, relPath, line, pos: starts[line - 1] + m.index, lang, unit, reasons, name };
+  const { unit, reasons, codes } = unitFor(env, file, lang);
+  return { file, relPath, line, pos: starts[line - 1] + m.index, lang, unit, reasons, codes, name };
 }
 
 /**
  * The analysed project whose resolver answers for a file, and why it may not.
  * @param {Env} env @param {string} file @param {string|null} lang
- * @returns {{ unit: Unit|null, reasons: string[] }}
+ * @returns {{ unit: Unit|null, reasons: string[], codes: string[] }}
  */
 function unitFor(env, file, lang) {
   // A file no language claims has no unit (never one of another unknown file's).
   const candidates = lang === null ? [] : env.units.filter((u) => u.files.some((f) => langOf(f) === lang));
   /** @type {string[]} */
   const reasons = [];
+  /** @type {string[]} */
+  const codes = [];
   /** @type {Unit|null} */
   let unit;
   if (lang === 'ts' && candidates.some((u) => typeof u.resolver.program === 'function')) {
     unit = candidates.find((u) => { try { return u.resolver.program && u.resolver.program().getSourceFile(file); } catch { return false; } }) || null;
-    if (!unit && candidates.length) { unit = candidates[0]; reasons.push('the file is in no analysed TypeScript program, so the search found nothing it could trust'); }
+    if (!unit && candidates.length) { unit = candidates[0]; reasons.push('the file is in no analysed TypeScript program, so the search found nothing it could trust'); codes.push(LOCATION_CODES.NOT_IN_ANALYSED_PROGRAM); }
   } else unit = candidates[0] || null;
-  if (!unit) reasons.push(`no ${lang || 'supported'} analysis is loaded for this PR (only languages with changed files are analysed)`);
-  return { unit, reasons };
+  if (!unit) { reasons.push(`no ${lang || 'supported'} analysis is loaded for this PR (only languages with changed files are analysed)`); codes.push(LOCATION_CODES.NO_ANALYSIS_LOADED); }
+  return { unit, reasons, codes };
 }
 
 /** @param {Env} env @param {any} x */
@@ -297,11 +303,12 @@ function addLocationTools(tools, env) {
     run: async (args) => {
       const loc = locate(env, args);
       const target = { file: loc.relPath, line: loc.line, name: loc.name };
-      if (!loc.unit) return { target, callers: [], complete: false, reasons: loc.reasons };
+      if (!loc.unit) return { target, callers: [], complete: false, reasons: loc.reasons, reasonCodes: loc.codes };
       const cs = await loc.unit.resolver.callerState(loc.file, loc.pos, {});
       const reasons = [...loc.reasons, ...(cs.complete ? [] : [cs.reason || 'the search did not finish'])];
-      if (loc.unit.resolver.callersLowerBound) reasons.push('syntax-only index: a lower bound');
-      return paged({ target, state: cs.state, complete: cs.complete === true && !loc.unit.resolver.callersLowerBound && !loc.reasons.length, reasons },
+      const reasonCodes = [...loc.codes, ...callerCodesOf(cs)];
+      if (loc.unit.resolver.callersLowerBound) { reasons.push('syntax-only index: a lower bound'); reasonCodes.push(LOCATION_CODES.SYNTAX_ONLY_INDEX); }
+      return paged({ target, state: cs.state, complete: cs.complete === true && !loc.unit.resolver.callersLowerBound && !loc.reasons.length, reasons, reasonCodes: [...new Set(reasonCodes)] },
         'callers', (cs.callers || []).map((/** @type {any} */ x) => callerRow(env, x)), args);
     },
   });
@@ -320,12 +327,12 @@ function addLocationTools(tools, env) {
     run: async (args) => {
       const loc = locate(env, args);
       const target = { file: loc.relPath, line: loc.line, name: loc.name };
-      if (!loc.unit) return { target, complete: false, reasons: loc.reasons };
+      if (!loc.unit) return { target, complete: false, reasons: loc.reasons, reasonCodes: loc.codes };
       const { createImpactWalker } = require('../engine/impact-paths');
       const walker = createImpactWalker({ repo: env.repo, facts: env.ctx.facts || {}, limits: { deadlineMs: QUERY_DEADLINE_MS }, readText: env.readText, signal: env.ctx.signal });
       await walker.walk(loc.unit.resolver, [{ label: loc.name, file: loc.file, relPath: loc.relPath, namePos: loc.pos, callers: [], kinds: [] }], { scopeNote: loc.unit.scopeNote });
       const r = walker.byId[`${loc.relPath}#${loc.pos}`];
-      return fitObject({ target, ...r, reasons: [...loc.reasons, ...r.incompleteReasons], complete: r.complete && !loc.reasons.length });
+      return fitObject({ target, ...r, reasons: [...loc.reasons, ...r.incompleteReasons], reasonCodes: [...new Set([...loc.codes, ...r.incompleteCodes])], complete: r.complete && !loc.reasons.length });
     },
   });
 }
@@ -335,7 +342,7 @@ function addLocationTools(tools, env) {
  */
 async function findReferences(env, loc, args) {
   const target = { file: loc.relPath, line: loc.line, name: loc.name };
-  if (!loc.unit) return { target, refs: [], complete: false, reasons: loc.reasons };
+  if (!loc.unit) return { target, refs: [], complete: false, reasons: loc.reasons, reasonCodes: loc.codes };
   const r = loc.unit.resolver;
   if (typeof r.findReferences === 'function') {
     const found = r.findReferences(loc.file, loc.pos);
@@ -347,13 +354,15 @@ async function findReferences(env, loc, args) {
     });
     const reasons = [...loc.reasons, ...(found.failed ? ['a language service query failed: the list may be short'] : []),
       'searched the TypeScript programs of the analysed projects only'];
-    return paged({ target, referencesAreCallSitesOnly: false, complete: !found.failed && !loc.reasons.length, reasons }, 'refs', refs, args);
+    const reasonCodes = [...loc.codes, ...(found.failed ? [LOCATION_CODES.REFERENCES_QUERY_FAILED] : []), LOCATION_CODES.REFERENCES_TS_PROGRAMS_ONLY];
+    return paged({ target, referencesAreCallSitesOnly: false, complete: !found.failed && !loc.reasons.length, reasons, reasonCodes }, 'refs', refs, args);
   }
   const cs = await r.callerState(loc.file, loc.pos, {});
   const refs = [];
   for (const x of cs.callers || []) for (const s of x.callSites || []) refs.push({ file: env.rel(x.file), line: env.lineAt(x.file, s.start), in: x.label });
   return paged({ target, referencesAreCallSitesOnly: true, complete: false,
-    reasons: [...loc.reasons, 'syntax-only index: call sites only, other references are not recorded', ...(cs.complete ? [] : [cs.reason || 'the search did not finish'])] }, 'refs', refs, args);
+    reasons: [...loc.reasons, 'syntax-only index: call sites only, other references are not recorded', ...(cs.complete ? [] : [cs.reason || 'the search did not finish'])],
+    reasonCodes: [...new Set([...loc.codes, LOCATION_CODES.REFERENCES_CALL_SITES_ONLY, ...callerCodesOf(cs)])] }, 'refs', refs, args);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -408,7 +417,7 @@ function addCheckTools(tools, env) {
       const callee = String(args.callee || '').split('.').pop() || '';
       if (!IDENTIFIER.test(callee)) throw new ToolError('callee must be an identifier');
       const text = env.readRel(args.file);
-      if (text === null) throw new ToolError(`cannot read ${args.file} at the PR head`);
+      if (text === null) throw new ToolError(`cannot read ${args.file} at the PR head`, ERROR_CODES.FILE_NOT_FOUND);
       return checkEvidence({ text, file: args.file, line, callee });
     },
   });
@@ -425,7 +434,8 @@ function submissionContext(env) {
 /** @param {ToolDef[]} tools @param {Env} env */
 function addCodeTools(tools, env) {
   const needSource = () => {
-    if (!env.ctx.source) throw new ToolError('code access is not available in this mode');
+    // Not an outcome an agent can meet: a tool set without a source is a defect (logged, not a ToolError).
+    if (!env.ctx.source) throw new Error('code tool called without a code source');
     return env.ctx.source;
   };
   /** @param {unknown} v @param {string} what @returns {string} */
@@ -448,7 +458,7 @@ function addCodeTools(tools, env) {
       const side = args.side === undefined ? 'head' : args.side;
       if (side !== 'head' && side !== 'base') throw new ToolError('side must be "head" or "base"');
       const text = src.show(side, file);
-      if (text === null) throw new ToolError(`${file} does not exist at the ${side} (${(side === 'head' ? src.headSha : src.baseSha).slice(0, 10)})`);
+      if (text === null) throw new ToolError(`${file} does not exist at the ${side} (${(side === 'head' ? src.headSha : src.baseSha).slice(0, 10)})`, ERROR_CODES.FILE_NOT_FOUND);
       const lines = text.split('\n');
       const start = intArg(args.startLine, 1, MAX_LINE, 'startLine');
       const end = Math.min(lines.length, intArg(args.endLine, start + MAX_SOURCE_LINES - 1, MAX_LINE, 'endLine'), start + MAX_SOURCE_LINES - 1);
@@ -484,7 +494,7 @@ function addCodeTools(tools, env) {
       const prefix = args.pathPrefix === undefined || args.pathPrefix === '' ? '' : relArg(args.pathPrefix, 'pathPrefix');
       const { hits, capped } = src.grep(args.pattern, prefix, MAX_SEARCH_HITS);
       return fitObject({ pattern: args.pattern, pathPrefix: prefix, ref: src.headSha, hits, complete: !capped,
-        reasons: capped ? [`stopped at ${MAX_SEARCH_HITS} matching lines; narrow the pattern or pathPrefix`] : [] });
+        reasons: capped ? [`stopped at ${MAX_SEARCH_HITS} matching lines; narrow the pattern or pathPrefix`] : [], reasonCodes: capped ? [LOCATION_CODES.SEARCH_CAPPED] : [] });
     },
   });
 }
@@ -505,10 +515,10 @@ const MAX_MODEL_CHARS = 80;
  */
 async function submit(env, kind, payload, model) {
   const check = validateSubmission(kind, payload, submissionContext(env));
-  if (!check.ok) throw new ToolError(`submit_${kind} rejected; fix these and submit again:\n- ${check.errors.join('\n- ')}`);
+  if (!check.ok) throw new ToolError(`submit_${kind} rejected; fix these and submit again:\n- ${check.errors.join('\n- ')}`, ERROR_CODES.SUBMISSION_REJECTED);
   if (!env.ctx.forward) return { stored: false, reason: NO_EDITOR_REASON, ...(check.dropped ? { notShown: check.dropped } : {}) };
   const sent = await env.ctx.forward(kind, check.normalised, typeof model === 'string' ? { model } : {});
-  if (sent.errors && sent.errors.length) throw new ToolError(`the editor rejected the ${kind} submission:\n- ${sent.errors.join('\n- ')}`);
+  if (sent.errors && sent.errors.length) throw new ToolError(`the editor rejected the ${kind} submission:\n- ${sent.errors.join('\n- ')}`, ERROR_CODES.EDITOR_REJECTED);
   return { stored: sent.stored === true, ...(sent.reason ? { reason: sent.reason } : {}), ...(check.dropped ? { notShown: check.dropped } : {}) };
 }
 

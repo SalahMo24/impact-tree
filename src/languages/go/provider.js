@@ -288,7 +288,7 @@ async function prepareSyntactic(ctx) {
     })
     : indexModules(ctx, changed);
   const { isTestFile } = require('../../engine/diff');
-  const shared = createSyntacticResolver(idx, /** @type {any} */ ({ isTestPath: (/** @type {string} */ file) => isTestFile(ctx.repo, file) }));
+  const shared = createSyntacticResolver(idx, /** @type {any} */ ({ isTestPath: (/** @type {string} */ file) => isTestFile(ctx.repo, file), indexCode: 'syntax-only' }));
   const resolver = {
     ...shared,
     // A Go function is not built by a DI container: one with no caller found is `unknown`

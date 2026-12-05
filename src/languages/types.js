@@ -215,8 +215,9 @@
  * @typedef {object} SyntacticIndex
  * @property {(file: string, pos: number) => { className: string|null, name: string }|null} symbolAt
  *   The declaration whose name is at `pos` in `file`; null when the index has none there.
- * @property {(target: { file: string, className?: string|null, name: string, pos?: number }) => { callers: SyntacticCaller[], incompleteReason: string|null }} callersOfWithStatus
- *   The indexed callers of a declaration. `incompleteReason` is null only when the search of
+ * @property {(target: { file: string, className?: string|null, name: string, pos?: number }) => { callers: SyntacticCaller[], incompleteReason: string|null, incompleteCodes?: string[] }} callersOfWithStatus
+ *   The indexed callers of a declaration, with `incompleteCodes` (optional): one code per
+ *   reason (src/engine/reason-codes.js, CALLER_CODES). `incompleteReason` is null only when the search of
  *   the indexed files was complete (TypeScript); Python's is never null.
  * @property {(target: { name: string }) => number} unresolvedCallsTo The calls named `name`
  *   on a receiver the index could not resolve, which may reach any declaration so named.

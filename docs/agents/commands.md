@@ -34,11 +34,13 @@ runs the quick tests (~16 s). `--no-verify` skips them for one commit or push; s
 | `npm run t -- <name…>` | the test files whose path contains each name: one line per file (pass/fail counts, time), failing lines included; `--verbose` prints a failing file's whole output |
 | `npm test` | the full suite, parallel, with a per-file deadline |
 | `npm run test:quick` | the quick tier |
+| `npm run golden` | the golden suite only (`golden/`, ~15 s); `npm test` includes it. `IMPACT_TREE_IMPL=<checkout>` runs it against another checkout (the strength gate) |
 | `node test/run.js --only <substring>` | the manifest files whose path contains it (repeatable) |
 | `node test/run.js --file <path>` | one ad-hoc file through the runner's deadline |
 
-A new test file goes in `test/suite.js` (SUITE, or EXCLUDED with a reason); the runner fails on an
-unlisted file. Run tests through `test/run.js`, not bare `node --test`: the runner sets deadlines,
+A new test is a golden row (`golden/<area>/scenarios.js`, see docs/GOLDEN_TESTS_PLAN.md); a new
+golden file goes in `test/suite.js` with tier `golden`. The runner fails on an unlisted file and on
+any new development test file (the DEVELOPMENT_FILES ratchet). Run tests through `test/run.js`, not bare `node --test`: the runner sets deadlines,
 heap limits and a fast `git` on macOS, and strips git's hook variables. A PreToolUse hook
 (`.claude/settings.json`, `scripts/agent-guard.js`) refuses a bare test-file run and names the
 `npm run t` command instead; `IT_RAW_TEST=1` in front of the command runs a file directly on purpose.

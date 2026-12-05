@@ -1,4 +1,5 @@
 'use strict';
+const { CALLER_CODES } = require('./reason-codes');
 const fs = require('fs');
 const path = require('path');
 const { worktreeFiles, isTestFile, projectRootOf } = require('./diff');
@@ -126,9 +127,9 @@ function createModuleCallers(ts, repo, git) {
    */
   async function incomingWithStatus(file, pos, withTests = true) {
     const { resolver, incomplete } = build();
-    if (!resolver) return { callers: [], complete: false, reason: incomplete };
+    if (!resolver) return { callers: [], complete: false, reason: incomplete, codes: [CALLER_CODES.INDEX_INCOMPLETE] };
     const answer = await resolver.incomingWithStatus(file, pos, withTests);
-    if (incomplete && answer.complete) return { ...answer, complete: false, reason: incomplete };
+    if (incomplete && answer.complete) return { ...answer, complete: false, reason: incomplete, codes: [CALLER_CODES.INDEX_INCOMPLETE] };
     return answer;
   }
 
@@ -164,10 +165,13 @@ function mergeCallers(a, b) {
   return a.concat(b.filter((c) => !seen.has(callerId(c))));
 }
 
-// Coverage of two merged answers: complete only if both are, otherwise the first reason given.
-const mergeCoverage = (own, extra) => (own.complete && extra.complete
-  ? { complete: true }
-  : { complete: false, reason: own.complete ? extra.reason : own.reason });
+// Coverage of two merged answers: complete only if both are, otherwise the first reason given,
+// with its codes.
+const mergeCoverage = (own, extra) => {
+  if (own.complete && extra.complete) return { complete: true };
+  const from = own.complete ? extra : own;
+  return { complete: false, reason: from.reason, ...(from.codes ? { codes: from.codes } : {}) };
+};
 
 /**
  * Add `moduleCallers` answers to every query `resolver` answers for a file it applies

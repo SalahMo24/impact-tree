@@ -696,9 +696,12 @@ function createPythonSyntacticIndex(sources, { root = '', scope = 'the indexed f
     const def = targetDef(target.file, /** @type {number} */ (target.pos), target.className || null, target.name);
     /** @type {string[]} */
     const reasons = [scopeNote()];
+    const codes = ['syntax-only'];
+    /** @param {string} code @param {string} text */
+    const add = (code, text) => { reasons.push(text); codes.push(code); };
     /** @type {Map<string, { file: string, label: string, pos: number, callSites: Array<{ start: number, end: number }> }>} */
     const out = new Map();
-    if (!def) return { callers: [], incompleteReason: `${reasons[0]}; the function was not found in the indexed files` };
+    if (!def) return { callers: [], incompleteReason: `${reasons[0]}; the function was not found in the indexed files`, incompleteCodes: ['syntax-only', 'symbol-not-found'] };
     let valueUses = 0;
     const construction = def.isMethod && def.name === '__init__';
     for (const rec of byFile.values()) {
@@ -714,15 +717,15 @@ function createPythonSyntacticIndex(sources, { root = '', scope = 'the indexed f
         /** @type {any} */ (out.get(id)).callSites.push({ start: use.pos, end: use.pos + use.name.length });
       }
     }
-    if (valueUses) reasons.push(`referenced as a value ${valueUses} time(s) (a callback, a decorator or a registration), so its calls cannot be followed`);
-    if (isDunder(def.name) && def.name !== '__init__') reasons.push(PROTOCOL_REASON);
-    if (def.decorators.some(isRegistrationDecorator)) reasons.push(REGISTRATION_REASON);
+    if (valueUses) add('referenced-as-value', `referenced as a value ${valueUses} time(s) (a callback, a decorator or a registration), so its calls cannot be followed`);
+    if (isDunder(def.name) && def.name !== '__init__') add('implicit-calls-not-listed', PROTOCOL_REASON);
+    if (def.decorators.some(isRegistrationDecorator)) add('referenced-as-value', REGISTRATION_REASON);
     if (def.cls) {
-      if (def.name === '__init__' && def.cls.factory) reasons.push(FACTORY_REASON);
+      if (def.name === '__init__' && def.cls.factory) add('implicit-calls-not-listed', FACTORY_REASON);
       const overridden = basesOf(def.cls).some((b) => lookup(b, def.name).length);
-      if (overridden) reasons.push(`it overrides a base class's \`${def.name}\`, and calls typed as the base may reach it`);
+      if (overridden) add('dispatch-not-followed', `it overrides a base class's \`${def.name}\`, and calls typed as the base may reach it`);
     }
-    return { callers: [...out.values()], incompleteReason: reasons.join('; ') };
+    return { callers: [...out.values()], incompleteReason: reasons.join('; '), incompleteCodes: codes };
   }
 
   // Cache: count of unresolved `.m(` calls by name, built on first use; owner and lifetime as

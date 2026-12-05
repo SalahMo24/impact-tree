@@ -891,7 +891,8 @@ function createGoSyntacticIndex(sources, { root = '', scope = 'the indexed files
   function callersOfWithStatus(target) {
     const def = targetDef(target.file, target.pos, target.className || null, target.name);
     const reasons = [scopeNote()];
-    if (!def) return { callers: [], incompleteReason: `${reasons[0]}; the function was not found in the indexed files` };
+    const codes = ['syntax-only'];
+    if (!def) return { callers: [], incompleteReason: `${reasons[0]}; the function was not found in the indexed files`, incompleteCodes: ['syntax-only', 'symbol-not-found'] };
     /** @type {Map<string, import('../types').SyntacticCaller>} */
     const out = new Map();
     let valueUses = 0;
@@ -906,21 +907,25 @@ function createGoSyntacticIndex(sources, { root = '', scope = 'the indexed files
       if (!out.has(id)) out.set(id, { file: rec.file, label: owner ? owner.label : path.posix.basename(rec.rel), pos: owner ? owner.namePos : 0, callSites: [] });
       /** @type {any} */ (out.get(id)).callSites.push({ start: use.pos, end: use.pos + use.name.length });
     }
+    if (valueUses) codes.push('referenced-as-value');
     if (valueUses) reasons.push(`referenced as a value ${valueUses} time(s) (a callback or a field such as \`RunE: f\`), so its calls through that value cannot be followed`);
     if (def.recvType) {
       const ifaces = interfacesByMethod.get(def.name);
       if (ifaces && ifaces.length) {
+        codes.push('dispatch-not-followed');
         reasons.push(`an interface in the indexed files declares \`${def.name}\` (${[...new Set(ifaces)].slice(0, 3).join(', ')}${ifaces.length > 3 ? ', …' : ''}), and a call through it may reach any implementation${interfaceCalls ? ` (${interfaceCalls} such call(s) named ${def.name})` : ''}`);
       } else if (interfaceCalls) {
+        codes.push('dispatch-not-followed');
         reasons.push(`${interfaceCalls} call(s) named ${def.name} through an interface may reach it`);
       }
     }
     const pkg = /** @type {PkgRec} */ (def.file.pkg);
     const same = def.recvType ? (pkg.types.get(def.recvType)?.methods.get(def.name) || []) : (pkg.funcs.get(def.name) || []);
     const variants = same.filter((d) => d !== def && d.file !== def.file && def.name !== 'init');
+    if (variants.length) codes.push('ambiguous-match');
     if (variants.length) reasons.push(`other build-tag variants of it in ${variants.map((d) => path.posix.basename(d.file.rel)).join(', ')}: a call is matched to each`);
-    if (partialPackages) reasons.push(`the package's files outside the pull request were not read`);
-    return { callers: [...out.values()], incompleteReason: reasons.join('; ') };
+    if (partialPackages) { reasons.push(`the package's files outside the pull request were not read`); codes.push('pr-files-only'); }
+    return { callers: [...out.values()], incompleteReason: reasons.join('; '), incompleteCodes: codes };
   }
 
   // Cache: count of unresolved `.M(` calls by name, built on first use; owner and lifetime as

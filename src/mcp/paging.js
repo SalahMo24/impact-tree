@@ -13,8 +13,17 @@ const MAX_PAGE_SIZE = 200;
 // Highest page number accepted. Unit: pages.
 const MAX_PAGE = 100000;
 
-/** A refusal the agent can act on: reported as an error result, not logged as a defect. */
-class ToolError extends Error {}
+/**
+ * A refusal the agent can act on: reported as an error result, not logged as a defect.
+ * `code` is from `ERROR_CODES` (src/engine/reason-codes.js), `bad-argument` by default.
+ */
+class ToolError extends Error {
+  /** @param {string} message @param {string} [code] */
+  constructor(message, code = 'bad-argument') {
+    super(message);
+    this.code = code;
+  }
+}
 
 /**
  * An optional integer argument.

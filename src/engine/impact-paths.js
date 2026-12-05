@@ -19,6 +19,7 @@ const { entryLanguageOf, declarationEntry, callSiteEntry, unreachableReason } = 
 // The reason a caller answer gives for a function nothing calls but something references
 // as a value (the editor's TypeScript extras, src/languages/typescript/editor-extras.js).
 const VALUE_USE_REASON = 'referenced-as-value';
+const { CALLER_CODES, WALK_CODES, callerCodesOf } = require('./reason-codes');
 
 /**
  * Limits of one walk. Owner: `impactPathsFor`'s caller (`analyze`, from `opts.impactPaths`).
@@ -66,6 +67,8 @@ function validateLimits(given) {
  * @property {'entry'|'top-unidentified'|'budget'|'unknown'} end
  * @property {EntryInfo} [entry] When `end` is `'entry'`.
  * @property {string} [reason] When `end` is `'budget'` or `'unknown'`.
+ * @property {string[]} [codes] With `reason`: its codes, from `WALK_CODES`, or the caller
+ *   answer's `CALLER_CODES` when the path ends on an incomplete caller answer.
  * @property {'module'|'function'|'test-only'|'app-start'|'server-action'|'returned-unused'|import('./entry-points').EntryType} [topKind] When `end` is
  *   `'top-unidentified'`: module-level code (runs at import), a function nothing calls, a
  *   function only tests call, a package `bin` file's module code (program start), an
@@ -110,6 +113,7 @@ function validateLimits(given) {
  * @property {boolean} complete True only when every path ended at an entry or at a top
  *   with no callers, from answers that were complete and not lower bounds.
  * @property {string[]} incompleteReasons Distinct reasons, when not complete.
+ * @property {string[]} incompleteCodes Distinct codes of those reasons, when not complete.
  * @property {number} walkMs Wall time of this walk (log-only).
  */
 
@@ -268,8 +272,8 @@ async function walkOne({ resolver, changed, repo, facts, limits, deadline, signa
   const lowerBoundResolver = resolver.callersLowerBound === true;
   /** @type {PathEnd[]} */
   const ends = [];
-  /** @type {Set<string>} */
-  const reasons = new Set();
+  /** @type {Map<string, string[]>} reason text -> its codes */
+  const reasons = new Map();
   // The tree's rule (src/views/changes/tree-row-models.js, classifyChangeVerdict): a caller not updated
   // matters only when the signature or throws changed; a body-only edit leaves callers
   // untouched as a matter of course. A caller that is itself a changed member
@@ -291,7 +295,10 @@ async function walkOne({ resolver, changed, repo, facts, limits, deadline, signa
   const finish = (/** @type {WalkNode} */ n, /** @type {Omit<PathEnd, 'via'|'file'|'depth'|'throughStale'|'lowerBound'>} */ e) => {
     const hops = hopsOf(n);
     ends.push({ ...e, via: viaOf(n), ...(hops.length ? { hops } : {}), file: rel(n.file), depth: n.depth, throughStale: n.throughStale, lowerBound: n.lowerBound });
-    if (e.end === 'unknown' || e.end === 'budget') reasons.add(/** @type {string} */ (e.reason));
+    if (e.end === 'unknown' || e.end === 'budget') {
+      const text = /** @type {string} */ (e.reason);
+      reasons.set(text, [...new Set([...(reasons.get(text) || []), ...(e.codes || [CALLER_CODES.UNCLASSIFIED])])]);
+    }
   };
 
   /** @type {WalkNode} */
@@ -332,14 +339,14 @@ async function walkOne({ resolver, changed, repo, facts, limits, deadline, signa
         continue;
       }
       finish(node, { end: 'top-unidentified', topKind: 'module' });
-      reasons.add('module-level code on a path: what loads the module is not traced');
+      reasons.set('module-level code on a path: what loads the module is not traced', [WALK_CODES.MODULE_LEVEL]);
       continue;
     }
     // Module code is not queried, so the depth limit (which stops queries) applies after it.
-    if (node.depth >= limits.maxDepth) { finish(node, { end: 'budget', reason: `depth limit of ${limits.maxDepth} caller levels` }); continue; }
+    if (node.depth >= limits.maxDepth) { finish(node, { end: 'budget', reason: `depth limit of ${limits.maxDepth} caller levels`, codes: [WALK_CODES.DEPTH_LIMIT] }); continue; }
     const left = deadline.left();
-    if (left <= 0) { finish(node, { end: 'budget', reason: `deadline of ${deadline.deadlineMs} ms for all impact paths` }); continue; }
-    /** @type {{ callers: CallerRow[], complete: boolean, reason?: string }} */
+    if (left <= 0) { finish(node, { end: 'budget', reason: `deadline of ${deadline.deadlineMs} ms for all impact paths`, codes: [WALK_CODES.DEADLINE] }); continue; }
+    /** @type {{ callers: CallerRow[], complete: boolean, reason?: string, codes?: string[] }} */
     let answer;
     try {
       answer = withoutScopeNote(await withDeadline(() => queryCallers(resolver, node), left, 'impact path caller query', deadline.clock),
@@ -347,8 +354,8 @@ async function walkOne({ resolver, changed, repo, facts, limits, deadline, signa
     } catch (e) {
       const message = (e && /** @type {Error} */ (e).message) || 'unknown error';
       // The query outlived the time left (withDeadline): the deadline, not a failure.
-      if (deadline.left() <= 0) finish(node, { end: 'budget', reason: `deadline of ${deadline.deadlineMs} ms for all impact paths` });
-      else finish(node, { end: 'unknown', reason: `a caller query failed: ${message}` });
+      if (deadline.left() <= 0) finish(node, { end: 'budget', reason: `deadline of ${deadline.deadlineMs} ms for all impact paths`, codes: [WALK_CODES.DEADLINE] });
+      else finish(node, { end: 'unknown', reason: `a caller query failed: ${message}`, codes: [WALK_CODES.CALLER_QUERY_FAILED] });
       continue;
     }
     const prod = answer.callers.filter((x) => !x.test);
@@ -362,31 +369,31 @@ async function walkOne({ resolver, changed, repo, facts, limits, deadline, signa
         ? await queryPathEdges(resolver, node, deadline) : null;
       if (passed && passed.rows.length) {
         // The edges explain the value use; another use they do not cover keeps it unknown.
-        if (!passed.complete) finish(node, { end: 'unknown', reason: passed.reason || 'referenced as a value (passed or registered), never called directly' });
+        if (!passed.complete) finish(node, { end: 'unknown', reason: passed.reason || 'referenced as a value (passed or registered), never called directly', codes: [WALK_CODES.VALUE_USE_NOT_FOLLOWED] });
         next = passed.rows.filter((x) => !x.test);
       } else if (passed && passed.returnedBy) {
         // Returned by a named function and used by none of its callers (every call site
         // followed): a top, not a value use. A use not followed keeps it unknown with its reason.
         if (passed.complete) finish(node, { end: 'top-unidentified', topKind: 'returned-unused', returnedBy: passed.returnedBy });
-        else finish(node, { end: 'unknown', reason: passed.reason || 'referenced as a value (passed or registered), never called directly' });
+        else finish(node, { end: 'unknown', reason: passed.reason || 'referenced as a value (passed or registered), never called directly', codes: [WALK_CODES.VALUE_USE_NOT_FOLLOWED] });
         continue;
       } else {
         // A framework dispatches to it (MediatR `Send`), an edge not followed: not a top.
         const dispatched = handlerReasonOf(node, texts, blanked, repo);
-        if (dispatched) { finish(node, { end: 'unknown', reason: dispatched }); continue; }
-        if (!answer.complete) { finish(node, { end: 'unknown', reason: answer.reason || 'a caller query did not finish' }); continue; }
+        if (dispatched) { finish(node, { end: 'unknown', reason: dispatched, codes: [WALK_CODES.FRAMEWORK_DISPATCH] }); continue; }
+        if (!answer.complete) { finish(node, { end: 'unknown', reason: answer.reason || 'a caller query did not finish', codes: callerCodesOf(answer) }); continue; }
         const wrapped = wrapperOf(node, texts);
-        if (wrapped) { finish(node, { end: 'unknown', reason: `passed to ${wrapped}(): uses of what it returns are not traced` }); continue; }
+        if (wrapped) { finish(node, { end: 'unknown', reason: `passed to ${wrapped}(): uses of what it returns are not traced`, codes: [WALK_CODES.WRAPPED_CALL] }); continue; }
         // An empty answer from a resolver without coverage (TypeScript's `incoming`) is
         // checked against `callerState`, which tells "nothing calls it" from "it is passed
         // as a value" (a handler registered somewhere the text does not show).
         const top = await topState(resolver, node);
         // Only tests call it: a top for production, and the reason a card says "tests only".
         if (top.complete) finish(node, { end: 'top-unidentified', topKind: top.testCallers ? 'test-only' : node.action ? node.action.type : 'function' });
-        else finish(node, { end: 'unknown', reason: top.reason });
+        else finish(node, { end: 'unknown', reason: top.reason, codes: top.codes });
         continue;
       }
-    } else if (!answer.complete) finish(node, { end: 'unknown', reason: answer.reason || 'a caller query did not finish' });
+    } else if (!answer.complete) finish(node, { end: 'unknown', reason: answer.reason || 'a caller query did not finish', codes: callerCodesOf(answer) });
     if (node.action && next.length) passed.push({ node, entry: node.action });
     for (const caller of next) {
       const key = `${caller.file}#${caller.pos}`;
@@ -409,15 +416,15 @@ async function walkOne({ resolver, changed, repo, facts, limits, deadline, signa
       }
     }
     if (nodeBudgetHit) {
-      finish(node, { end: 'budget', reason: `node limit of ${limits.maxNodes} callers per changed function` });
+      finish(node, { end: 'budget', reason: `node limit of ${limits.maxNodes} callers per changed function`, codes: [WALK_CODES.NODE_LIMIT] });
       // Every node still queued is an open path the budget cut.
-      for (let k = head; k < queue.length; k++) finish(queue[k], { end: 'budget', reason: `node limit of ${limits.maxNodes} callers per changed function` });
+      for (let k = head; k < queue.length; k++) finish(queue[k], { end: 'budget', reason: `node limit of ${limits.maxNodes} callers per changed function`, codes: [WALK_CODES.NODE_LIMIT] });
       break;
     }
   }
-  if (lowerBoundResolver) reasons.add('callers come from a syntax-only index: each answer is a lower bound');
+  if (lowerBoundResolver) reasons.set('callers come from a syntax-only index: each answer is a lower bound', [WALK_CODES.SYNTAX_ONLY_LOWER_BOUND]);
   const lang = entryLanguageOf(changed.file);
-  if (!lang) reasons.add('entry points are not recognised for this language');
+  if (!lang) reasons.set('entry points are not recognised for this language', [WALK_CODES.NO_ENTRY_RULES]);
   // wall-clock: log-only — this walk's time for the report
   return summarise({ id, ends, passed: passed.map((p) => ({ ...p.entry, file: rel(p.node.file), depth: p.node.depth, via: viaOf(p.node), ...(hopsOf(p.node).length ? { hops: hopsOf(p.node) } : {}) })), reasons, admitted, testCallers, walkMs: Date.now() - t0, lowerBoundResolver });
 }
@@ -425,13 +432,16 @@ async function walkOne({ resolver, changed, repo, facts, limits, deadline, signa
 /**
  * An answer whose only incompleteness is the scope note of a lower-bound resolver reads as
  * complete within that scope; extra reasons after the note stay, without the note.
- * @param {{ callers: CallerRow[], complete: boolean, reason?: string }} answer
+ * @param {{ callers: CallerRow[], complete: boolean, reason?: string, codes?: string[] }} answer
  * @param {string|undefined} scopeNote
  */
 function withoutScopeNote(answer, scopeNote) {
   if (answer.complete || !scopeNote || !answer.reason || !answer.reason.startsWith(scopeNote)) return answer;
   const rest = answer.reason.slice(scopeNote.length).replace(/^;\s*/, '');
-  return rest ? { ...answer, reason: rest } : { ...answer, complete: true, reason: undefined };
+  if (rest) return { ...answer, reason: rest, codes: (answer.codes || []).filter((c) => c !== CALLER_CODES.SYNTAX_ONLY) };
+  const complete = { ...answer, complete: true, reason: undefined };
+  delete complete.codes;
+  return complete;
 }
 
 /** @param {WalkNode} node */
@@ -458,10 +468,10 @@ function wrapperOf(node, texts) {
 /**
  * Callers of a node with coverage, production only.
  * @param {any} resolver @param {WalkNode} node
- * @returns {Promise<{ callers: CallerRow[], complete: boolean, reason?: string }>}
+ * @returns {Promise<{ callers: CallerRow[], complete: boolean, reason?: string, codes?: string[] }>}
  */
 async function queryCallers(resolver, node) {
-  if (resolver.callersNotComputed) return { callers: [], complete: false, reason: resolver.callersNotComputed };
+  if (resolver.callersNotComputed) return { callers: [], complete: false, reason: resolver.callersNotComputed, codes: [CALLER_CODES.NOT_COMPUTED] };
   if (resolver.incomingWithStatus) return resolver.incomingWithStatus(node.file, node.pos, false);
   return { callers: await resolver.incoming(node.file, node.pos, false), complete: true };
 }
@@ -486,7 +496,7 @@ async function queryPathEdges(resolver, node, deadline) {
  * Whether a node with no production caller is a real top. `callerState` searches tests too:
  * a node only tests call is still a top for production.
  * @param {any} resolver @param {WalkNode} node
- * @returns {Promise<{ complete: boolean, reason?: string, testCallers?: number }>}
+ * @returns {Promise<{ complete: boolean, reason?: string, codes?: string[], testCallers?: number }>}
  *   `testCallers`: test functions that call it (a complete answer only).
  */
 async function topState(resolver, node) {
@@ -496,10 +506,10 @@ async function topState(resolver, node) {
     if (typeof resolver.callerState !== 'function') return { complete: true, testCallers: 0 };
     const cs = await resolver.callerState(node.file, node.pos, {});
     if (cs.state === 'none' || cs.state === 'resolved') return { complete: true, testCallers: testsIn(cs.callers || []) };
-    if (cs.state === 'di') return { complete: false, reason: 'a DI container builds this class, so its callers are not visible' };
-    return { complete: false, reason: cs.reason === 'referenced-as-value' ? 'referenced as a value (passed or registered), never called directly' : (cs.reason || 'its callers are unknown') };
+    if (cs.state === 'di') return { complete: false, reason: 'a DI container builds this class, so its callers are not visible', codes: [WALK_CODES.DI_CONTAINER] };
+    return { complete: false, reason: cs.reason === 'referenced-as-value' ? 'referenced as a value (passed or registered), never called directly' : (cs.reason || 'its callers are unknown'), codes: callerCodesOf(cs) };
   } catch (e) {
-    return { complete: false, reason: `a caller query failed: ${(e && /** @type {Error} */ (e).message) || 'unknown error'}` };
+    return { complete: false, reason: `a caller query failed: ${(e && /** @type {Error} */ (e).message) || 'unknown error'}`, codes: [WALK_CODES.CALLER_QUERY_FAILED] };
   }
 }
 
@@ -545,7 +555,7 @@ function handlerReasonOf(node, texts, blanked, repo) {
 const END_ORDER = { entry: 0, 'top-unidentified': 1, unknown: 2, budget: 3 };
 
 /**
- * @param {{ id: string, ends: PathEnd[], passed: ImpactPaths['entries'], reasons: Set<string>, admitted: number, testCallers: number, walkMs: number, lowerBoundResolver: boolean }} input
+ * @param {{ id: string, ends: PathEnd[], passed: ImpactPaths['entries'], reasons: Map<string, string[]>, admitted: number, testCallers: number, walkMs: number, lowerBoundResolver: boolean }} input
  * @returns {ImpactPaths}
  */
 function summarise({ id, ends, passed, reasons, admitted, testCallers, walkMs, lowerBoundResolver }) {
@@ -582,7 +592,8 @@ function summarise({ id, ends, passed, reasons, admitted, testCallers, walkMs, l
     summary: { ends: endCounts, entryTypes, visited: admitted, testCallers },
     topPaths,
     complete,
-    incompleteReasons: complete ? [] : [...reasons],
+    incompleteReasons: complete ? [] : [...reasons.keys()],
+    incompleteCodes: complete ? [] : [...new Set([...reasons.values()].flat())],
     walkMs,
   };
 }

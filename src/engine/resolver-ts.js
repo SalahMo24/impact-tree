@@ -5,6 +5,7 @@ const { createInheritanceFilter } = require('./inheritance');
 const { isTestFile } = require('./diff');
 const { makeCqrsEdges } = require('./edges-cqrs');
 const { makeJsxEdges } = require('./edges-jsx');
+const { CALLER_CODES } = require('./reason-codes');
 
 // TS reports top-level/global-scope callers (a bare `it(...)` body) with the file path
 // as the item name. Render something a human can read.
@@ -301,8 +302,8 @@ function createTsResolver(ts, componentDir, { tsconfig = 'tsconfig.json', testTs
   // `cache` above. Key: file#position; it holds callers with and without tests, which
   // `withCqrs` filters per call, so the test flag is not part of the key.
   const cqrsCache = new Map();
-  // Returns { callers, failed, reason }; `failed` is true when any underlying query threw or
-  // a command's handler lookup found nothing, and `reason` then says which.
+  // Returns { callers, failed, reason, code }; `failed` is true when any underlying query threw
+  // or a command's handler lookup found nothing, and `reason` (`code`) then says which.
   async function withCqrs(file, pos, withTests) {
     // for a handler's execute(), the interface-derived callers are all false positives
     const handler = cqrs.isHandlerExecute(file, pos);
@@ -311,16 +312,18 @@ function createTsResolver(ts, componentDir, { tsconfig = 'tsconfig.json', testTs
     let found = cqrsCache.get(key);
     let failed = hierarchyFailed;
     let reason = hierarchyFailed ? 'query-failed' : undefined;
+    let code = hierarchyFailed ? CALLER_CODES.QUERY_FAILED : undefined;
     if (found === undefined) {
       try {
         found = await cqrs.extraCallers(file, pos);
         if (!found.unresolved.length) cqrsCache.set(key, found); // a failed lookup is retried, not remembered
         stats.cqrsEdges += found.callers.length;
-      } catch { found = { callers: [], unresolved: [] }; failed = true; reason = 'query-failed'; }
+      } catch { found = { callers: [], unresolved: [] }; failed = true; reason = 'query-failed'; code = CALLER_CODES.QUERY_FAILED; }
     }
     const { callers: extra, unresolved } = found;
-    if (unresolved.length) { failed = true; reason = reason || `command lookup failed for ${unresolved.join(', ')}`; }
-    if (!extra.length) return { callers: base, failed, reason };
+    if (unresolved.length && !reason) { reason = `command lookup failed for ${unresolved.join(', ')}`; code = CALLER_CODES.COMMAND_LOOKUP_FAILED; }
+    if (unresolved.length) failed = true;
+    if (!extra.length) return { callers: base, failed, reason, code };
     if (handler) stats.cqrsSuppressed = (stats.cqrsSuppressed || 0) + 1;
     const seen = new Set(base.map((c) => `${c.file}#${c.pos}`));
     const merged = base.slice();
@@ -329,7 +332,7 @@ function createTsResolver(ts, componentDir, { tsconfig = 'tsconfig.json', testTs
       if (!withTests && e.test) continue;
       merged.push(e);
     }
-    return { callers: merged, failed, reason };
+    return { callers: merged, failed, reason, code };
   }
 
   /**
@@ -375,24 +378,25 @@ function createTsResolver(ts, componentDir, { tsconfig = 'tsconfig.json', testTs
     async incoming(file, pos, withTests = true) { return (await withCqrs(file, pos, withTests)).callers; },
     /** @returns {Promise<import('./caller-contract').CallerState>} */
     async callerState(file, pos, { isConstructor = false } = {}) {
-      const { callers, failed, reason } = await withCqrs(file, pos, true);
+      const { callers, failed, reason, code } = await withCqrs(file, pos, true);
+      const failure = { reason: reason || 'query-failed', codes: [code || CALLER_CODES.QUERY_FAILED] };
       // A service that threw may have hidden callers, so even a found list is incomplete.
       if (callers.length) {
         return failed
-          ? { state: 'resolved', callers, complete: false, reason: reason || 'query-failed' }
+          ? { state: 'resolved', callers, complete: false, ...failure }
           : { state: 'resolved', callers, complete: true };
       }
       // No tsconfig includes this file, so no query could have found a caller. "none"
       // there claimed a function nobody calls; the truth is we did not look.
-      if (!inProgram(file)) return { state: 'unknown', reason: 'not-in-program', callers: [], complete: false };
+      if (!inProgram(file)) return { state: 'unknown', reason: 'not-in-program', codes: [CALLER_CODES.NOT_IN_PROGRAM], callers: [], complete: false };
       // A query that threw saw nothing; "no callers" would be a claim we cannot back.
-      if (failed) return { state: 'unknown', reason: reason || 'query-failed', callers: [], complete: false };
+      if (failed) return { state: 'unknown', ...failure, callers: [], complete: false };
       // A constructor with no `new X()` site is instantiated by the DI container.
       if (isConstructor) return { state: 'di', callers: [], complete: true };
       const refs = referenceCount(file, pos);
-      if (refs.failed && refs.count === 0) return { state: 'unknown', reason: 'query-failed', callers: [], complete: false };
+      if (refs.failed && refs.count === 0) return { state: 'unknown', reason: 'query-failed', codes: [CALLER_CODES.QUERY_FAILED], callers: [], complete: false };
       // References that are not calls (a function passed as a value) are a use we cannot follow.
-      if (refs.count > 0) return { state: 'unknown', reason: 'referenced-as-value', callers: [], complete: false };
+      if (refs.count > 0) return { state: 'unknown', reason: 'referenced-as-value', codes: [CALLER_CODES.REFERENCED_AS_VALUE], callers: [], complete: false };
       return { state: 'none', callers: [], complete: true };
     },
     stats: () => stats,

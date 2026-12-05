@@ -399,7 +399,7 @@ function lineStarts(text) {
  * It is a text check: it can accept a mention inside a string and miss a call split over
  * more than the three lines read.
  * @param {{ text: string, file: string, line: number, callee: string }} p `callee` is an identifier
- * @returns {{ ok: boolean, call: boolean, text: string, complete: boolean, reasons: string[] }}
+ * @returns {{ ok: boolean, call: boolean, text: string, complete: boolean, reasons: string[], reasonCodes: string[] }}
  *   `complete` is false when `line` is past the end of the file
  */
 function checkEvidence({ text, file, line, callee }) {
@@ -418,7 +418,7 @@ function checkEvidence({ text, file, line, callee }) {
     shown.push(`${n}: ${t.slice(0, 200)}`);
   }
   const complete = line <= lines.length;
-  return { ok, call, text: shown.join('\n'), complete, reasons: complete ? [] : [`${file} has ${lines.length} lines`] };
+  return { ok, call, text: shown.join('\n'), complete, reasons: complete ? [] : [`${file} has ${lines.length} lines`], reasonCodes: complete ? [] : ['line-past-end'] };
 }
 
 // ---------------------------------------------------------------------------------------

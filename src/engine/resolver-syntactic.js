@@ -8,7 +8,15 @@
 // matters, because "nothing calls this" and "nothing in the PR calls this" lead a
 // reviewer to opposite conclusions.
 
-function createSyntacticResolver(idx, { isTestPath = () => false, hints = new Map() } = {}) {
+const { CALLER_CODES } = require('./reason-codes');
+
+/**
+ * @param {any} idx
+ * @param {{ isTestPath?: (file: string) => boolean, hints?: Map<string, any>, indexCode?: string }} [options]
+ *   `indexCode`: the code of the index's incomplete reason when the index gives no
+ *   `incompleteCodes` of its own (the PR-files index: `index-incomplete`).
+ */
+function createSyntacticResolver(idx, { isTestPath = () => false, hints = new Map(), indexCode = CALLER_CODES.INDEX_INCOMPLETE } = {}) {
   // Cache: caller answers by target. Owner: this resolver, built for one PR preview and held
   // by the session as `resolverOverride` until another analysis replaces it. Key: target
   // file#position and whether tests were searched; the index and the hints are immutable,
@@ -32,7 +40,7 @@ function createSyntacticResolver(idx, { isTestPath = () => false, hints = new Ma
     // constructor (and some arrow forms) is not the one the index records. Trusting
     // the index alone silently skipped caller resolution for those symbols entirely.
     const sym = hints.get(`${file}#${pos}`) || idx.symbolAt(file, pos);
-    if (!sym) { stats.unknownTarget++; return { callers: [], complete: false, reason: 'symbol not found in the PR index' }; } // not cached: may resolve later
+    if (!sym) { stats.unknownTarget++; return { callers: [], complete: false, reason: 'symbol not found in the PR index', codes: [CALLER_CODES.SYMBOL_NOT_FOUND] }; } // not cached: may resolve later
 
     const found = idx.callersOfWithStatus({ file, className: sym.className, name: sym.name, pos });
     const rows = found.callers
@@ -56,8 +64,12 @@ function createSyntacticResolver(idx, { isTestPath = () => false, hints = new Ma
       ...(found.incompleteReason ? [found.incompleteReason] : []),
       ...(skipped ? [`${skipped} call(s) named ${sym.name} on a receiver that could not be resolved`] : []),
     ];
+    const codes = [
+      ...(found.incompleteReason ? (Array.isArray(found.incompleteCodes) && found.incompleteCodes.length ? found.incompleteCodes : [indexCode]) : []),
+      ...(skipped ? [CALLER_CODES.UNRESOLVED_RECEIVERS] : []),
+    ];
     const answer = reasons.length
-      ? { callers: rows, complete: false, reason: reasons.join('; ') }
+      ? { callers: rows, complete: false, reason: reasons.join('; '), codes }
       : { callers: rows, complete: true };
     cache.set(key, answer);
     return answer;
@@ -78,7 +90,7 @@ function createSyntacticResolver(idx, { isTestPath = () => false, hints = new Ma
       // Outside a checkout we cannot distinguish "nothing calls this" from "the
       // caller is in a file the PR does not touch", so never claim the former: a
       // finished search of the PR files is still an incomplete one.
-      const scoped = coverage.complete ? { complete: false, reason: 'pr-files-only' } : coverage;
+      const scoped = coverage.complete ? { complete: false, reason: 'pr-files-only', codes: [CALLER_CODES.PR_FILES_ONLY] } : coverage;
       return { state: isConstructor ? 'di' : 'unknown', callers: [], ...scoped };
     },
     stats: () => ({ ...stats, indexedFiles: idx.size }),

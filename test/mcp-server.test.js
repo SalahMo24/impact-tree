@@ -1,9 +1,10 @@
 // @ts-check
 'use strict';
-// The MCP server (src/mcp/server.js, tools in src/mcp/tools.js) over a fake analysis: each
-// tool's answer shape, paging and the size cap, bad arguments, and the real SDK over line
-// streams (handshake, tools/list, tools/call, the write-back tools with a fake editor
-// bridge). A real analysis of a git repository is test/mcp-checkout.test.js.
+// Development tests of the MCP server (src/mcp/server.js, tools in src/mcp/tools.js) over a fake
+// analysis, for what the golden suite (golden/mcp, docs/GOLDEN_TESTS_PLAN.md) does not cover yet:
+// the editor bridge (submits stored, the editor's base and head, one-pass stamps, editor windows),
+// seams, merge hints and mirrors, entry caveats, C# and Go answers. Each goes when a golden row
+// covers its promise.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { PassThrough } = require('node:stream');
@@ -12,7 +13,7 @@ const { MAX_TEXT_CHARS } = require('../src/mcp/paging');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { startServer, parseArgs, assertNodeVersion, HELP, findRepoFor } = require('../src/mcp/server');
+const { startServer, parseArgs, findRepoFor } = require('../src/mcp/server');
 const { ToolError } = require('../src/mcp/paging');
 // Cursor sets this for its terminals too; the lookup tests below name their own folders.
 delete process.env.WORKSPACE_FOLDER_PATHS;
@@ -162,18 +163,6 @@ test('callers_of on a C# file answers from the C# unit, never from another langu
   assert.ok(withUnit.reasons.some((/** @type {string} */ r) => /lower bound/.test(r)));
 });
 
-test('callers_of on a TypeScript declaration file (.d.ts) answers from the TypeScript unit; a file no language claims from none (C6 review)', async () => {
-  const f = fakeContext();
-  const dts = '/repo/src/types.d.ts';
-  const ctx = { ...f.ctx, readText: (/** @type {string} */ p) => (p === dts ? 'export declare function save(x: number): void;\n' : p === '/repo/notes.txt' ? 'save\n' : f.ctx.readText(p)) };
-  const answer = await createImpactTools(ctx).call('callers_of', { file: 'src/types.d.ts', line: 1, name: 'save' });
-  assert.ok(!answer.reasons.some((/** @type {string} */ r) => /no .* analysis is loaded/.test(r)), answer.reasons.join('; '));
-  const unclaimed = await createImpactTools({ ...ctx, units: [...ctx.units, { component: 'other', resolver: { callerState: async () => { throw new Error('asked'); } }, files: ['/repo/README'] }] })
-    .call('callers_of', { file: 'notes.txt', line: 1, name: 'save' });
-  assert.deepEqual(unclaimed.callers, []);
-  assert.ok(unclaimed.reasons.some((/** @type {string} */ r) => /no supported analysis is loaded/.test(r)), unclaimed.reasons.join('; '));
-});
-
 test('validate_cards: every id once, mirrors count as their card, unknown ids and empty titles', async () => {
   const { impl, ids } = fakeAnalysis();
   assert.deepEqual(await impl.call('validate_cards', { answer: { cards: [{ title: 'All', members: [ids[0], 'deno_dist/a.ts#9', ids[1]] }] } }), { ok: true, errors: [], cards: 1 });
@@ -186,74 +175,6 @@ test('validate_cards: every id once, mirrors count as their card, unknown ids an
     `1 change id(s) in no card: ${ids[1]}`,
   ]);
   assert.deepEqual((await impl.call('validate_cards', { answer: {} })).errors, ['answer.cards must be an array']);
-});
-
-test('check_evidence reads the line and its neighbours', async () => {
-  const { impl } = fakeAnalysis();
-  const yes = await impl.call('check_evidence', { file: 'src/b.ts', line: 3, callee: 'save' });
-  assert.equal(yes.ok, true);
-  assert.equal(yes.call, true);
-  assert.match(yes.text, /3: {3}save\(1\);/);
-  const no = await impl.call('check_evidence', { file: 'src/a.ts', line: 4, callee: 'handler' });
-  assert.equal(no.ok, false);
-  const past = await impl.call('check_evidence', { file: 'src/a.ts', line: 90, callee: 'save' });
-  assert.deepEqual([past.ok, past.complete], [false, false], 'a line past the end is incomplete, not a quiet "no"');
-  await assert.rejects(impl.call('check_evidence', { file: 'src/a.ts', line: 1, callee: 'a-b' }), /identifier/);
-});
-
-test('paging and the size cap', async () => {
-  const many = [];
-  const allChanged = [];
-  for (let i = 0; i < 300; i++) {
-    many.push(`src/f${i}.ts#1`);
-    allChanged.push({ label: `f${i}_${'x'.repeat(300)}`, relPath: `src/f${i}.ts`, file: `/repo/src/f${i}.ts`, namePos: 1, startLine: 1, endLine: 2, kinds: [] });
-  }
-  const impl = createImpactTools({ repo: REPO, result: { allChanged, deleted: [], impactPaths: {} }, cards: { clusters: [{ id: 'K1', label: 'big', members: many, stats: {} }], sweeps: [], seams: [] } });
-  const p2 = await impl.call('get_card', { id: 'K1', page: 2, pageSize: 10 });
-  assert.deepEqual([p2.page, p2.pageSize, p2.total, p2.pages, p2.members[0].id], [2, 10, 300, 30, 'src/f10.ts#1']);
-  const last = await impl.call('get_card', { id: 'K1', page: 30, pageSize: 10 });
-  assert.equal(last.members.length, 10);
-  const beyond = await impl.call('get_card', { id: 'K1', page: 31, pageSize: 10 });
-  assert.deepEqual(beyond.members, [], 'past the last page is empty, with the total still given');
-  const huge = await impl.call('get_card', { id: 'K1', pageSize: 200 });
-  assert.ok(JSON.stringify(huge).length <= MAX_TEXT_CHARS);
-  assert.ok(huge.pageSize < 200);
-  assert.match(huge.note, /pageSize reduced/);
-  for (const bad of [0, -1, 1.5, 201, NaN, '5']) {
-    await assert.rejects(impl.call('get_card', { id: 'K1', pageSize: bad }), /pageSize must be an integer/, String(bad));
-  }
-});
-
-test('code access tools say so when there is no code source', async () => {
-  const { impl } = fakeAnalysis();
-  await assert.rejects(impl.call('get_source', { file: 'src/a.ts' }), /not available/);
-  await assert.rejects(impl.call('list_files', {}), /not available/);
-  await assert.rejects(impl.call('search_code', { pattern: 'ab' }), /not available/);
-});
-
-test('every input schema refuses what it should', () => {
-  const { impl } = fakeAnalysis();
-  const schema = (/** @type {string} */ n) => /** @type {any} */ (impl.tools.find((t) => t.name === n)).inputSchema;
-  assert.equal(schema('get_card').safeParse({}).success, false, 'id is required');
-  assert.equal(schema('get_card').safeParse({ id: 'K1', extra: 1 }).success, false, 'unknown keys are refused');
-  assert.equal(schema('callers_of').safeParse({ file: 'a.ts', line: 0, name: 'f' }).success, false);
-  assert.equal(schema('callers_of').safeParse({ file: 'a.ts', line: 1.5, name: 'f' }).success, false);
-  assert.equal(schema('callers_of').safeParse({ file: 'a.ts', line: 1, name: 'f' }).success, true);
-  assert.equal(schema('get_source').safeParse({ file: 'a.ts', side: 'middle' }).success, false);
-  assert.equal(schema('search_code').safeParse({ pattern: 'a' }).success, false, 'one character is too short to search');
-});
-
-test('parseArgs and the Node version check', () => {
-  assert.deepEqual(parseArgs(['--repo', '/r', '--base', 'dev']), { repo: '/r', base: 'dev', remote: 'origin', allowLocalBase: false, deadlineMs: 8000 });
-  assert.equal(parseArgs(['--repo', '/r']).base, undefined);
-  for (const bad of ['0', '-1', '1.5', 'x', '600001']) assert.throws(() => parseArgs(['--deadline-ms', bad]), /--deadline-ms must be/, bad);
-  assert.throws(() => parseArgs(['--repo']), /--repo needs a value/);
-  assert.throws(() => parseArgs(['--base', '--repo', '/r']), /--base needs a value/);
-  assert.throws(() => assertNodeVersion('18.19.0'), /needs Node 20 or later/);
-  assert.doesNotThrow(() => assertNodeVersion('20.0.0'));
-  assert.doesNotThrow(() => assertNodeVersion('22.4.1'));
-  assert.match(HELP, /Node 20/);
-  assert.match(HELP, /extension host/);
 });
 
 // ---- the SDK over line streams -------------------------------------------------------
@@ -322,80 +243,12 @@ function connect(/** @type {any} */ extra = {}) {
   };
 }
 
-test('handshake, tools/list with the 11 read-only tools, the 2 write-back tools and select_repository, and shape of results', async () => {
-  const c = connect();
-  const init = /** @type {any} */ (await c.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } }));
-  assert.equal(init.result.protocolVersion, '2025-06-18');
-  assert.equal(init.result.serverInfo.name, 'impact-tree');
-  assert.ok(init.result.capabilities.tools);
-  assert.match(init.result.instructions, /submit_cards/);
-  assert.equal(c.state().prepared, 0, 'initialize does not start the analysis');
-  const list = /** @type {any} */ (await c.request('tools/list')).result.tools;
-  assert.equal(c.state().prepared, 0, 'nor does tools/list');
-  assert.deepEqual(list.map((/** @type {any} */ t) => t.name), ['list_cards', 'get_card', 'get_change', 'callers_of', 'find_references', 'impact_paths', 'validate_cards', 'check_evidence', 'get_source', 'list_files', 'search_code', 'submit_cards', 'submit_callers', 'select_repository']);
-  for (const t of list) {
-    assert.equal(t.inputSchema.type, 'object', t.name);
-    assert.ok(t.description.length > 20, t.name);
-    assert.equal(t.annotations.readOnlyHint, !t.name.startsWith('submit_'), t.name);
-    assert.equal(t.annotations.destructiveHint, false, t.name);
-  }
-  const lc = list.find((/** @type {any} */ t) => t.name === 'list_cards');
-  assert.equal(lc.inputSchema.properties.pageSize.maximum, 200);
-  assert.equal(lc.inputSchema.additionalProperties, false);
-  const r = await c.call('list_cards', {});
-  assert.equal(r.isError, undefined);
-  assert.deepEqual(JSON.parse(r.content[0].text), r.structuredContent, 'the text mirrors structuredContent');
-  assert.equal(c.state().prepared, 1);
-  await c.call('get_card', { id: 'K1' });
-  assert.equal(c.state().prepared, 1, 'the analysis is kept for the process');
-  await c.close();
-  assert.equal(c.state().disposed, 1, 'closing the input releases the kept resolvers');
-});
-
 test('a 2026 client claims its protocol in _meta and still lists the tools', async () => {
   const c = connect();
   const list = /** @type {any} */ (await c.request('tools/list', { _meta: {
     'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientInfo': { name: 't', version: '1' }, 'io.modelcontextprotocol/clientCapabilities': {},
   } }));
   assert.equal(list.result.tools.length, 14);
-  await c.close();
-});
-
-test('bad arguments and unknown tools are reported, not run', async () => {
-  const c = connect();
-  await c.handshake();
-  const unknownCard = await c.call('get_card', { id: 'K99' });
-  assert.equal(unknownCard.isError, true);
-  assert.match(unknownCard.content[0].text, /unknown card id K99/);
-  for (const [name, args, pattern] of /** @type {Array<[string, any, RegExp]>} */ ([
-    ['list_cards', { pageSize: 0 }, /pageSize/],
-    ['list_cards', { pageSize: 201 }, /pageSize/],
-    ['list_cards', { page: 1.5 }, /page/],
-    ['list_cards', { surprise: true }, /surprise/],
-    ['get_card', {}, /id/],
-    ['callers_of', { file: 'src/a.ts', line: 'one', name: 'save' }, /line/],
-    ['get_source', { file: 'a.ts', side: 'middle' }, /side/],
-  ])) {
-    const r = await c.call(name, args);
-    assert.equal(r.isError, true, `${name} ${JSON.stringify(args)}`);
-    assert.match(r.content[0].text, pattern, `${name} ${JSON.stringify(args)}`);
-  }
-  const traversal = await c.call('callers_of', { file: '../x.ts', line: 1, name: 'f' });
-  assert.equal(traversal.isError, true);
-  assert.match(traversal.content[0].text, /repository-relative/);
-  const unknown = /** @type {any} */ (await c.request('tools/call', { name: 'no_such_tool', arguments: {} }));
-  assert.equal(unknown.error ? unknown.error.code : unknown.result.isError, unknown.error ? -32602 : true);
-  await c.close();
-});
-
-test('an analysis that fails fails every tool call with its message, and nothing is left to dispose', async () => {
-  const c = connect({ prepare: async () => { throw new Error('base origin/main not found'); } });
-  await c.handshake();
-  for (const [tool, args] of /** @type {Array<[string, any]>} */ ([['list_cards', {}], ['get_card', { id: 'K1' }]])) {
-    const r = await c.call(tool, args);
-    assert.equal(r.isError, true);
-    assert.match(r.content[0].text, /The analysis failed: base origin\/main not found/);
-  }
   await c.close();
 });
 
@@ -457,17 +310,6 @@ test('submit_cards with errors: nothing is forwarded, the errors say what to fix
   await c.close();
 });
 
-test('submit without an editor: checked, ok, stored false with the reason', async () => {
-  const c = connect();
-  await c.handshake();
-  const r = await c.call('submit_cards', { answer: { cards: [{ title: 'All', members: [...c.f.ids] }] } });
-  assert.equal(r.isError, undefined);
-  assert.deepEqual(r.structuredContent, { stored: false, reason: NO_EDITOR_REASON });
-  const callers = await c.call('submit_callers', { answer: { function: 'src/a.ts#' + c.f.ids[0].split('#')[1], callers: [{ file: 'src/b.ts', line: 3, name: 'handler' }] } });
-  assert.deepEqual(callers.structuredContent, { stored: false, reason: NO_EDITOR_REASON });
-  await c.close();
-});
-
 test('submit_callers: evidence is checked, the editor answer is relayed, editor errors become a tool error', async () => {
   const answers = [{ stored: true }, { stored: false, reason: 'the review is closed' }, { stored: false, errors: ['unknown function'] }];
   const b = fakeBridge({ submit: async () => answers.shift() });
@@ -522,90 +364,7 @@ test('--base wins over the editor base', async () => {
 
 // ---- the real process ----------------------------------------------------------------
 
-test('node src/cli.js mcp: handshake and tools/list over stdio without any analysis, and --help', async () => {
-  const { spawnMcp } = require('./mcp-child');
-  const os = require('node:os');
-  const s = spawnMcp(['--repo', os.tmpdir()]);
-  const init = await s.handshake();
-  assert.equal(init.result.serverInfo.name, 'impact-tree');
-  const list = (await s.request('tools/list')).result.tools;
-  assert.equal(list.length, 14);
-  assert.ok(list.every((/** @type {any} */ t) => t.inputSchema && t.inputSchema.type === 'object'));
-  assert.deepEqual(await s.end(), { code: 0, signal: null }, 'closing the input ends the server');
-  assert.doesNotMatch(s.stderr(), /analysed/, 'a client that only lists tools never pays for an analysis');
-  const help = spawnMcp(['--help']);
-  assert.deepEqual(await help.exited, { code: 0, signal: null });
-  assert.match(help.stdout(), /impact-tree mcp/);
-  assert.match(help.stdout(), /Node 20/);
-  const bad = spawnMcp(['--deadline-ms', '0']);
-  assert.equal((await bad.exited).code, 1);
-  assert.match(bad.stderr(), /--deadline-ms must be/);
-});
-
 // ---- the default repository -----------------------------------------------------------
-
-test('default repository: the git top of the start folder, or "not a repository"', async () => {
-  const asked = /** @type {string[]} */ ([]);
-  const fake = (/** @type {string|null} */ top) => ({ cwd: '/work/sub/dir', toplevel: (/** @type {string} */ c) => { asked.push(c); return top; } });
-  assert.deepEqual(parseArgs([], fake('/work')), { repo: '/work', remote: 'origin', allowLocalBase: false, deadlineMs: 8000 });
-  assert.deepEqual(asked, ['/work/sub/dir']);
-  assert.equal(parseArgs(['--repo', '/r'], fake('/work')).repo, '/r');
-  assert.equal(asked.length, 1, '--repo skips the lookup');
-  assert.deepEqual(parseArgs([], fake(null)), { repo: '/work/sub/dir', notRepo: true, remote: 'origin', allowLocalBase: false, deadlineMs: 8000 });
-});
-
-test('default repository: the real lookup finds the top from a subfolder and null outside', () => {
-  const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
-  const { execFileSync } = require('node:child_process');
-  const { repoToplevel } = require('../src/mcp/server');
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'it-toplevel-')));
-  try {
-    execFileSync('git', ['init', '-q', path.join(dir, 'r')]);
-    fs.mkdirSync(path.join(dir, 'r', 'a', 'b'), { recursive: true });
-    assert.equal(fs.realpathSync(/** @type {string} */ (repoToplevel(path.join(dir, 'r', 'a', 'b')))), path.join(dir, 'r'));
-    fs.mkdirSync(path.join(dir, 'plain'));
-    // Outside any repository (the temp folder is in none).
-    if (!repoToplevel(path.join(dir, 'plain'))) assert.equal(repoToplevel(path.join(dir, 'plain')), null);
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-});
-
-test('not in a repository: the server starts, lists its tools, and every tool returns the error', async () => {
-  const input = new PassThrough(); const output = new PassThrough();
-  let prepared = 0;
-  const server = startServer({
-    options: { repo: '/not/a/repo', notRepo: true, remote: 'origin', allowLocalBase: false, deadlineMs: 1000 }, input, output,
-    prepare: async () => { prepared++; throw new Error('must not analyse'); },
-    // No agent workspace folders and no editor window: the lookup must not see this machine's real ones.
-    findRepo: (/** @type {any} */ p) => findRepoFor({ ...p, editorRepos: () => [] }),
-  });
-  const lines = /** @type {any[]} */ ([]);
-  output.setEncoding('utf8');
-  let buf = '';
-  output.on('data', (d) => { buf += d; let nl; while ((nl = buf.indexOf('\n')) !== -1) { lines.push(JSON.parse(buf.slice(0, nl))); buf = buf.slice(nl + 1); } });
-  const send = (/** @type {any} */ m) => input.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n');
-  const until = async (/** @type {number} */ id) => { for (let i = 0; i < 200; i++) { const m = lines.find((l) => l.id === id); if (m) return m; await new Promise((r) => setTimeout(r, 10)); } throw new Error('no answer to ' + id); };
-  send({ id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } });
-  assert.equal((await until(1)).result.serverInfo.name, 'impact-tree');
-  send({ method: 'notifications/initialized' });
-  send({ id: 2, method: 'tools/list' });
-  const tools = (await until(2)).result.tools;
-  assert.ok(tools.length >= 10);
-  let id = 3;
-  // The SDK checks arguments first, so give each required one a value of its type.
-  const dummy = (/** @type {any} */ sch) => (sch.type === 'number' || sch.type === 'integer' ? 1 : sch.type === 'array' ? [] : sch.type === 'boolean' ? true : sch.enum ? sch.enum[0]
-    : sch.type === 'object' ? Object.fromEntries((sch.required || []).map((/** @type {string} */ k) => [k, dummy(sch.properties[k] || {})])) : 'xx');
-  const argsOf = (/** @type {any} */ t) => dummy(t.inputSchema);
-  for (const t of tools.filter((/** @type {any} */ x) => x.name !== 'select_repository')) {
-    const n = id++;
-    send({ id: n, method: 'tools/call', params: { name: t.name, arguments: argsOf(t) } });
-    const r = (await until(n)).result;
-    assert.equal(r.isError, true, t.name);
-    assert.ok(r.content[0].text.startsWith('start your agent inside a git repository (this folder is not one): /not/a/repo. Also tried: '), t.name);
-    assert.match(r.content[0].text, /does not share its workspace folders.*no editor window has Impact Tree open.*call select_repository/, t.name);
-  }
-  assert.equal(prepared, 0);
-  input.end(); await server.closed;
-});
 
 // ---- finding the repository when the start folder is in none -----------------------------
 
@@ -865,17 +624,14 @@ test('WORKSPACE_FOLDER_PATHS: the window\'s one repository wins over guessing am
     (e) => e instanceof ToolError && /editor window has several git repositories; call select_repository .*\/w\/api, \/w\/web/.test(e.message));
 });
 
-test('get_change (C7 F1, review S1): `searchFailed` only when true and no caller retry is pending; while one is, `retryPending`', async () => {
+test('get_change (C7 F1): `searchFailed` only when the caller search failed', async () => {
   const f = fakeContext();
   const run = /** @type {any} */ (f.ctx.result.allChanged[1]);
   const ask = async () => /** @type {any} */ (await createImpactTools(f.ctx).call('get_change', { id: f.ids[1] }));
   const plain = await ask();
   assert.equal('searchFailed' in plain, false);
-  assert.equal('retryPending' in plain, false);
-  Object.assign(run, { callersSearchFailed: true, callerRetryPending: true });
-  const pending = await ask();
-  assert.deepEqual([pending.searchFailed, pending.retryPending], [undefined, true]);
-  delete run.callerRetryPending;
+  run.callersSearchFailed = true;
   const failed = await ask();
-  assert.deepEqual([failed.searchFailed, failed.retryPending], [true, undefined]);
+  assert.equal(failed.searchFailed, true);
+  assert.equal('retryPending' in failed, false, 'no caller retry runs in the MCP server');
 });
