@@ -166,10 +166,131 @@ public partial class PriceService
 }
 `;
 
+// Ported shapes (old syntactic-index, signature and rules tests): one file of small types, signature pairs, rule-shaped files.
+const CS_LEDGER = `namespace Shop;
+
+public class Item { public void Touch() { } }
+public interface IRepo<T> { void Save(T item); }
+public class Parent
+{
+    public Parent() { }
+    public Parent(int x) { }
+    protected void Chat(string m) { }
+}
+public class Lone : Parent { }
+public class Repo : Parent, IRepo<Item>
+{
+    public Repo() : base(1) { }
+    public static Repo Create() => new();
+    public Item Get() => new();
+    public void Put(string s) { }
+    public void Put(Item i, bool flush = false, params string[] tags) { }
+    public void Save(Item item) { }
+    public void Talk() { Chat("x"); this.Chat("y"); }
+}
+public class Maker { public Client Build() => new(); public void Close() { } }
+public class Client { public void Send() { } public void Close() { } }
+public class Use
+{
+    public void Go()
+    {
+        Repo.Create().Put("f");
+        Repo r = new();
+        r.Get().Touch();
+        r.Put(new Item(), true, "a", "b");
+        new List<Repo>().ForEach(x => x.Put("h"));
+        var c = new Maker().Build(); c.Send(); c.Close();
+        var m = new Maker(); m.Close();
+        ((IRepo<Item>)r).Save(null);
+    }
+}
+public class Groups
+{
+    static void A() { } static void B() { } static void C() { } static void D() { }
+    System.Action Get() { return A; }
+    void Reg(System.Action handler) { }
+    void Use(bool c) { Reg(handler: B); System.Action x = c ? C : null; System.Action[] z = [D]; A(); B(); C(); D(); }
+}
+public class Foo { public void M() { } }
+public class Bar { public void M() { } }
+public class Pat
+{
+    Bar item;
+    void Plain() { item.M(); }
+    void Case(object o) { switch (o) { case Foo item: item.M(); break; } }
+    void Is(object o) { if (o is Foo { } item) item.M(); }
+    void Var(object o) { if (o is var item) item.M(); }
+    void Types(Foo a, Foo? b, global::Shop.Foo e) { a.M(); b.M(); e.M(); }
+}
+public class Box
+{
+    int _n;
+    public int Count { get => _n; set => _n = value; }
+    public int this[int i] => i;
+    public int First() { return this[0]; }
+    public void Mix(Box b) { var x = b.Count; b.Count = 3; var n = new Box { Count = 4 }; int Count = 5; var s = Count; var z = b[1]; }
+}
+public abstract class Base { public virtual void Step() { } public void Template() { Step(); } }
+public class Leaf : Base { public override void Step() { base.Step(); } }
+public class Ctl : ControllerBase { public void Act() { } }
+public class Walk { void R(Base b, Leaf l, Ctl c) { b.Step(); l.Step(); c.Act(); } }
+public class User { public bool IsIn(string r) => true; }
+public class Home : ControllerBase { public bool Get() { return User.IsIn("a"); } }
+public class Peer { void X(User u) { u.IsIn("a"); } }
+public static class Probe { public static bool Check() => true; public static void Ping() { } }
+public class Emails { void R() { Helpers.Shout("b"); "a".Shout(); Probe.Check(); } }
+public static class Helpers { public static string Shout(this string s) => s; public static void Spin(this Foo f, int n) { } }
+public class Exts { void R(Foo f) { f.Spin(1); Helpers.Spin(f, 2); } }
+`;
+const CS_BAD = 'namespace Shop; public class Bad { void R() { Probe.Check(); }\n#if X\n }';
+const CS_IO = 'global using Shop.Io;\nnamespace Shop.Io;\npublic static class File { public static bool Exists(string p) => true; }\npublic class V { bool R() => File.Exists("y"); }\n';
+const CS_IO_TOOL = 'using System.IO;\nnamespace Tool; class U { bool R() => File.Exists("x"); }\n';
+/** [member, base text, head text, kinds]: headers whose change kind the old signature test pinned. */
+/** @type {any[][]} */
+const CS_SIGS = [
+  ['Dflt(int)', 'void Dflt(int a = 1) { }', 'void Dflt(int a = 2) { }', ['default-changed']],
+  ['Spaced(int)', 'void Spaced(int a = 1) { }', 'void Spaced(int a  =  1) { }', ['body']],
+  ['Opt(int, CancellationToken)', 'void Opt(int a) { }', 'void Opt(int a, CancellationToken ct = default) { }', ['optional-param']],
+  ['Req(int)', 'void Req(int a, int b) { }', 'void Req(int a) { }', ['param-removed']],
+  ['Nullable(string?, int[]?)', 'void Nullable(string s, int[] a) { }', 'void Nullable(string? s, int[]? a) { }', ['body']],
+  ['Q(int?)', 'void Q(int x) { }', 'void Q(int? x) { }', ['type-changed']],
+  ['Prm(params int[])', 'void Prm(int[] a) { }', 'void Prm(params int[] a) { }', ['type-changed']],
+  ['This(this Foo)', 'void This(Foo a) { }', 'void This(this Foo a) { }', ['type-changed']],
+  ['Scp(Span)', 'void Scp(Span<int> a) { }', 'void Scp(scoped Span<int> a) { }', ['body']],
+  ['Gen<1>(T)', 'T Gen<T>(T a) where T : class { }', 'T Gen<T>(T a) where T : struct { }', ['type-changed']],
+  ['Awt()', 'int Awt() => 1;', 'Task<int> Awt() => 1;', ['async-changed', 'return-changed']],
+  ['Pub(E)', 'Task Pub(E e) => x;', 'async Task Pub(E e) { }', ['body']],
+  ['Att(long)', 'void Att([Range(0, 9)] long a) { }', 'void Att(long a) { }', ['body']],
+  ['Prot()', 'protected void Prot() { }', 'protected internal void Prot() { }', ['body']],
+  ['Stat()', 'public void Stat() { }', 'public static void Stat() { }', ['access-changed']],
+  ['Sealed()', 'public override string Sealed() { }', 'public sealed override string Sealed() { }', ['body']],
+];
+const csLines = (/** @type {number} */ i) => CS_SIGS.map((m) => m[i]).join('\n  ');
+/** Files by name rule: [path, class, header comment, line after the namespace, body-change expected]. */
+/** @type {any[][]} */
+const CS_RULES = [
+  ['src/Shop/Pages/Foo.g.i.cs', 'GenI', '', '', ABSENT], ['src/Shop/Main.designer.cs', 'Designer', '', '', ABSENT], ['src/Shop/Api.generated.cs', 'Gen', '', '', ABSENT],
+  ['src/Shop/Migrations/20231105123456_X.cs', 'Mig', '', 'public partial class Ef : Migration { }', ABSENT],
+  ['src/Shop/Migrations/20250420_Routine.cs', 'Routine', '', 'public class Rt : IAsyncMigrationRoutine { }', ['body']],
+  ['src/Shop/Migrations/BillingModelSnapshot.cs', 'Snap', '', 'partial class BillingModelSnapshot : ModelSnapshot { }', ABSENT],
+  ['src/Shop/ViewModelSnapshot.cs', 'ViewSnap', '', 'public class ViewModelSnapshot : ObservableObject { }', ['body']],
+  ['src/Shop/Doc.cs', 'Doc', '/// <auto-generated/>', '', ABSENT], ['src/Shop/Late.cs', 'Late', '', '// <auto-generated>', ['body']],
+  ['src/Shop/bin/Debug/B.cs', 'Bin', '', '', ABSENT], ['src/Shop/objects/O.cs', 'Obj', '', '', ['body']],
+];
+const csRule = (/** @type {any[]} */ r, /** @type {boolean} */ head) => `${r[2]}\nnamespace Shop;\n${r[3]}\npublic class ${r[1]} { public void Run() { ${head ? 'Probe.Ping();' : ''} } }\n`;
+/** Test-shaped file names that call Probe.Ping: [path, class, a test?]. */
+/** @type {any[][]} */
+const CS_TESTS = [['src/Shop/ItemTests.cs', 'ItemTests', true], ['tests/Billing.UnitTests/A.cs', 'UnitA', true], ['src/Shop/SpeedTest.cs', 'SpeedTest', false],
+  ['src/Shop/Contests.cs', 'Contests', false], ['src/Shop/Tests/B.cs', 'DirB', false], ['src/Foo.Tests.Utils/U.cs', 'Utils', false]];
+const csTest = (/** @type {any[]} */ t) => `namespace Shop;\n\npublic class ${t[1]} { public void Run() { Probe.Ping(); } }\n`;
+
 /** C#: a web project with a controller, a partial class, an interface, an extension method, a top-level program, a test project, generated and build-output files. */
 const CS = {
   base: {
     [`${CS_S}Shop.csproj`]: '<Project Sdk="Microsoft.NET.Sdk.Web"></Project>\n', [`${CS_S}PriceService.cs`]: CS_SVC_BASE,
+    [`${CS_S}Ledger.cs`]: CS_LEDGER, [`${CS_S}Bad.cs`]: CS_BAD, [`${CS_S}Io.cs`]: CS_IO, 'src/Tool/Use.cs': CS_IO_TOOL,
+    [`${CS_S}Sig.cs`]: `namespace Shop;\npublic class Sig\n{\n  ${csLines(1)}\n}\n`,
+    ...Object.fromEntries(CS_RULES.map((r) => [r[0], csRule(r, false)])), ...Object.fromEntries(CS_TESTS.map((t) => [t[0], csTest(t)])),
     [`${CS_S}PriceService.Partial.cs`]: CS_PARTIAL, [`${CS_S}PriceExtensions.cs`]: CS_EXT, [`${CS_S}Pricing.cs`]: CS_IFACE,
     [`${CS_S}OrdersController.cs`]: CS_CTRL, 'src/Other/Other.cs': CS_OTHER, 'src/Tool/Program.cs': CS_PROGRAM,
     'src/Tool/Tool.csproj': '<Project Sdk="Microsoft.NET.Sdk"></Project>\n',
@@ -178,6 +299,7 @@ const CS = {
     [`${CS_S}obj/Debug/Temp.cs`]: CS_GEN.replace('Generated', 'Built'),
   },
   change: {
+    [`${CS_S}Sig.cs`]: `namespace Shop;\npublic class Sig\n{\n  ${csLines(2)}\n}\n`, ...Object.fromEntries(CS_RULES.map((r) => [r[0], csRule(r, true)])),
     [`${CS_S}PriceService.cs`]: CS_SVC_HEAD, [`${CS_S}PriceService.g.cs`]: CS_GEN.replace('Lock();', 'Lock(); Lock();'),
     [`${CS_S}Form.Designer.cs`]: CS_GEN.replace('Generated', 'Designed').replace('Lock();', 'Lock(); Lock();'),
     [`${CS_S}obj/Debug/Temp.cs`]: CS_GEN.replace('Generated', 'Built').replace('Lock();', 'Lock(); Lock();'),
@@ -190,6 +312,15 @@ const cs = locIn(CS);
 const CSV = 'src/Shop/PriceService.cs';
 const CC = 'src/Shop/OrdersController.cs';
 const CREATE = 'OrdersController.Create(decimal, IPricing, object)';
+
+const LED = 'src/Shop/Ledger.cs';
+const lg = (/** @type {string} */ needle, /** @type {string} */ name, /** @type {number} */ offset = 0) => cs(LED, needle, name, offset);
+const ln = (/** @type {string} */ needle) => lineOf(CS_LEDGER, needle);
+const syn = ['syntax-only-index'];
+const GROUPS = [['A', 'Return'], ['B', 'Named argument'], ['C', 'Conditional'], ['D', 'Collection expression']];
+const sigKinds = Object.fromEntries(CS_SIGS.map((m) => [`Sig.${m[0]}`, m[3]]));
+const ruleKinds = Object.fromEntries(CS_RULES.map((r) => [`${r[1]}.Run()`, r[4]]));
+const pingers = [...CS_RULES.filter((r) => !r[0].includes('/bin/')).map((r) => caller(`${r[1]}.Run()`, r[0], [4])), ...CS_TESTS.map((t) => caller(`${t[1]}.Run()`, t[0], [3], t[2]))];
 
 /** @type {import('../scenarios').Row[]} */
 const rows = [
@@ -243,6 +374,54 @@ const rows = [
     { data: { topPaths: unordered([
       { end: 'entry', entry: { type: 'http', name: 'POST /api/orders' }, via: ['Audit', CREATE] },
       { end: 'unknown', codes: ['dispatch-not-followed'], via: ['Audit', 'OrdersController.Ping()'] }]) } }),
+  // ---- Ported from the old syntactic-index, signature and rules tests (Part G2)
+  row('MCP-600', 'C#: a call on a static factory result is typed by its return type; an untyped lambda parameter is unresolved', 'R-MCP-60', 'csShop',
+    'callers_of', lg('void Put(string s)', 'Put'), callersAre([caller('Use.Go()', LED, [ln('Repo.Create().Put')])], ['unresolved-receivers', ...syn])),
+  row('MCP-601', 'C#: a call with optional and params arguments reaches the longer overload only', 'R-MCP-60', 'csShop',
+    'callers_of', lg('void Put(Item i', 'Put'), callersAre([caller('Use.Go()', LED, [ln('r.Put(new Item()')])], ['unresolved-receivers', ...syn])),
+  row('MCP-602', 'C#: `: base(1)` is a call of the base constructor, listed under the derived constructor', 'R-MCP-60', 'csShop',
+    'callers_of', lg('public Parent(int x)', 'Parent'), callersAre([caller('new Repo()', LED, [ln('public Repo() : base')])], syn)),
+  row('MCP-603', 'C#: a derived class without a constructor calls the base one implicitly, and the answer says so', 'R-MCP-61', 'csShop',
+    'callers_of', lg('public Parent() {', 'Parent'), callersAre([], ['implicit-calls-not-listed', ...syn])),
+  row('MCP-604', 'C#: an inherited method is called bare and through `this`', 'R-MCP-60', 'csShop',
+    'callers_of', lg('void Chat(', 'Chat'), callersAre([caller('Repo.Talk()', LED, [ln('void Talk'), ln('void Talk')])], syn)),
+  row('MCP-605', 'C#: a call chained on an instance method result is typed by its return type', 'R-MCP-60', 'csShop',
+    'callers_of', lg('void Touch()', 'Touch'), callersAre([caller('Use.Go()', LED, [ln('r.Get().Touch()')])], syn)),
+  row('MCP-606', 'C#: `var c = new Maker().Build()` types c by the chain, so c.Close() is Client.Close, not Maker.Close', 'R-MCP-60', 'csShop',
+    'callers_of', lg('class Client', 'Close'), callersAre([caller('Use.Go()', LED, [ln('var c = new Maker()')])], syn)),
+  row('MCP-607', 'C#: m.Close() on `var m = new Maker()` is Maker.Close only', 'R-MCP-60', 'csShop',
+    'callers_of', lg('class Maker', 'Close', 0), callersAre([caller('Use.Go()', LED, [ln('var m = new Maker()')])], syn)),
+  ...GROUPS.map(([name, where], i) => row(`MCP-${608 + i}`, `C#: a method group in a ${where.toLowerCase()} is a value use, beside the direct call`, 'R-MCP-61', 'csShop',
+    'callers_of', lg(`static void ${name}()`, name), callersAre([caller('Groups.Use(bool)', LED, [ln('void Use(bool c)')])], ['referenced-as-value', ...syn]))),
+
+  row('MCP-612', 'C#: a field is hidden by a typed pattern local, and an untyped one leaves the name unresolved', 'R-MCP-60', 'csShop',
+    'callers_of', lg('class Foo', 'M'), callersAre([caller('Pat.Case(object)', LED, [ln('void Case')]), caller('Pat.Is(object)', LED, [ln('void Is')]), caller('Pat.Types(Foo, Foo?, Foo)', LED, [ln('void Types'), ln('void Types'), ln('void Types')])], ['unresolved-receivers', ...syn])),
+  row('MCP-613', 'C#: the field types the name where no local hides it', 'R-MCP-60', 'csShop',
+    'callers_of', lg('class Bar', 'M'), callersAre([caller('Pat.Plain()', LED, [ln('void Plain')])], ['unresolved-receivers', ...syn])),
+  row('MCP-614', 'C#: a property is read and written on typed receivers; an initializer and a same-named local are not uses', 'R-MCP-61', 'csShop',
+    'callers_of', lg('public int Count', 'Count'), callersAre([caller('Box.Mix(Box)', LED, [ln('void Mix'), ln('void Mix')])], ['dispatch-not-followed', 'unresolved-receivers', ...syn])),
+  row('MCP-615', 'C#: an indexer lists element accesses on typed receivers', 'R-MCP-61', 'csShop',
+    'callers_of', lg('public int this[int i]', 'this'), callersAre([caller('Box.First()', LED, [ln('int First')]), caller('Box.Mix(Box)', LED, [ln('void Mix')])], ['dispatch-not-followed', ...syn])),
+  row('MCP-616', 'C#: an override lists calls written on its base type, labelled', 'R-MCP-61', 'csShop',
+    'callers_of', lg('class Leaf', 'Step'), { data: { complete: false, callers: unordered([{ label: 'Base.Template()', via: 'override' }, { label: 'Walk.R(Base, Leaf, Ctl)', callSiteLines: [ln('class Walk'), ln('class Walk')] }]), reasonCodes: unordered(['dispatch-not-followed', ...syn]) } }),
+  row('MCP-617', 'C#: a public method of a class on an outside base is not complete', 'R-MCP-61', 'csShop',
+    'callers_of', lg('class Ctl', 'Act'), callersAre([caller('Walk.R(Base, Leaf, Ctl)', LED, [ln('class Walk')])], ['dispatch-not-followed', ...syn])),
+  row('MCP-618', 'C#: a name an outside base inherits hides the indexed type of that name', 'R-MCP-60', 'csShop',
+    'callers_of', lg('class User', 'IsIn'), callersAre([caller('Peer.X(User)', LED, [ln('class Peer')])], ['unresolved-receivers', ...syn])),
+  row('MCP-619', 'C#: a file that cannot be read as C# makes the answer say so, for the names it uses', 'R-MCP-61', 'csShop',
+    'callers_of', lg('static bool Check()', 'Check'), callersAre([caller('Emails.R()', LED, [ln('class Emails')])], ['files-not-indexed', 'unresolved-receivers', ...syn])),
+  row('MCP-620', 'C#: an extension method is a caller in its static form; the receiver form on a string is unresolved', 'R-MCP-60', 'csShop',
+    'callers_of', lg('static string Shout', 'Shout'), callersAre([caller('Emails.R()', LED, [ln('class Emails')])], ['unresolved-receivers', ...syn])),
+  row('MCP-621', 'C#: an extension method is called on its `this` type in both forms', 'R-MCP-60', 'csShop',
+    'callers_of', lg('static void Spin', 'Spin'), callersAre([caller('Exts.R(Foo)', LED, [ln('class Exts'), ln('class Exts')])], syn)),
+  row('MCP-622', 'C#: a global using holds in its own project only', 'R-MCP-60', 'csShop',
+    'callers_of', cs('src/Shop/Io.cs', 'static bool Exists', 'Exists'), callersAre([caller('V.R()', 'src/Shop/Io.cs', [4])], syn)),
+  row('MCP-623', 'C#: a call through a generic interface reaches the implementation, labelled', 'R-MCP-61', 'csShop',
+    'callers_of', lg('public void Save(Item item)', 'Save'), { data: { complete: false, callers: [{ label: 'Use.Go()', via: 'interface', callSiteLines: [ln('((IRepo<Item>)r)')] }], reasonCodes: unordered(['dispatch-not-followed', ...syn]) } }),
+  kindsRow('MCP-624', 'C#: header changes by kind: defaults, optional and removed parameters, ?, params, this, constraints, async, static; nullable and attribute edits are no kind', 'csShop', sigKinds),
+  kindsRow('MCP-625', 'C#: generated by name or header, EF migrations and snapshots, and build output are not changes; look-alikes are', 'csShop', ruleKinds),
+  row('MCP-626', 'C#: callers in test projects, *Tests.cs and tests/ are tests; SpeedTest.cs, Contests.cs and Foo.Tests.Utils are not; generated files are read for calls', 'R-MCP-65', 'csShop',
+    'callers_of', lg('static void Ping', 'Ping'), callersAre(pingers, syn)),
   kindsRow('MCP-207', 'C#: change kinds; removing virtual and widening access are no kind; generated and build output are not changes', 'csShop', {
     'PriceService.Fee(decimal, decimal)': ['default-changed'], 'PriceService.Fill(out int)': ['type-changed'], 'PriceService.Pack(int[])': ['type-changed'],
     'PriceService.Lock()': ['access-changed'], 'PriceService.Reset()': ['access-changed'], 'PriceService.Guard()': ['access-changed'], 'PriceService.Total(decimal, int)': ['body'],
