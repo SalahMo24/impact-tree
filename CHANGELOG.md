@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Caller searches wait for a loading language server by its answer, not a fixed 60 s.**
+  While a server loads its project, one search asks it and the others wait; the moment it
+  answers, they all run. Each language's server has its own wait (a stuck Go server no longer
+  delays TypeScript, and a TypeScript answer no longer counts as Go being ready), with one
+  2-minute limit from the first search of the load. A new analysis joins the wait instead of
+  queueing behind the old analysis's search, and no longer loses part of its time to it.
+
 ## 1.1.0 — 2026-12-02
 
 - **C# is analysed.** In VS Code with Microsoft's C# extension, a C# change lists its callers

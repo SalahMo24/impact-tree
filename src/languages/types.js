@@ -122,10 +122,12 @@
  * @property {(doc: DocRef, pos: number) => Promise<ServerLocation[]|null>} implementations
  * @property {(doc: DocRef, pos: number) => Promise<ServerLocation[]|null>} definitions
  *   Where the symbol used at `pos` is declared.
- * @property {<T>(run: (scope: LanguageServices) => Promise<T>) => Promise<T>} [callerQuery]
+ * @property {<T>(run: (scope: LanguageServices) => Promise<T>, file: string) => Promise<T>} [callerQuery]
  *   Runs one caller query (a `prepareCallHierarchy` and the `incomingCalls` of its item)
  *   as a unit, asking through `scope`, so an adapter can schedule and bound the whole
- *   query while the server is still loading. Absent: `run` is given the services.
+ *   query while the server is still loading. `file`: the absolute path asked about, which
+ *   picks the language server whose load it waits for. `run` may be called again when the
+ *   query gives its turn to another. Absent: `run` is given the services.
  */
 
 /**

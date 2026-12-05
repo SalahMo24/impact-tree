@@ -585,9 +585,11 @@ analysis after that     ~3.5s    median query ~300ms
 The extension reuses the editor's running server, so it never builds a second program.
 
 The index is rebuilt after a checkout, and in a large monorepo that can take a minute.
-While it loads, caller searches go one at a time and may each wait up to 60 s (2 minutes in
-total), instead of all timing out after 5 s. Any that still time out are retried once the
-server answers, while the review stays open; the view says so. Refresh asks again at any time.
+While it loads, one caller search asks the server and the others wait, sending nothing,
+instead of all timing out after 5 s. The moment the server answers, they all run. Each
+language's server is waited for on its own, for at most 2 minutes from the first search of
+that load; a new analysis does not restart that time (a checkout, which reloads the server, does). Any that still time out are retried once
+the server answers, while the review stays open; the view says so. Refresh asks again at any time.
 
 ## Tests
 

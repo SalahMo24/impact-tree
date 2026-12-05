@@ -279,25 +279,27 @@ test('F2: a warm-up answered during the project load is undone when the load end
   const preparing = provider.prepare(ctx);
   await flush();
   assert.equal(await services.warmUp(doc, WARM_AT), true, 'Roslyn answers while it is still loading');
-  assert.equal(services.isWarm(), true, 'warm during the load');
+  assert.equal(services.isWarm(file), true, 'warm during the load');
   endLoad({ ok: true });
   await preparing;
-  assert.equal(services.isWarm(), false, 'the load ended: that answer proved nothing about the loaded projects');
+  assert.equal(services.isWarm(file), false, 'the load ended: that answer proved nothing about the loaded projects');
 
   hang = true;
   const order = [];
   const settled = [];
-  const one = services.callerQuery(async (scope) => { order.push('one'); return scope.prepareCallHierarchy(doc, WARM_AT); }).catch((e) => { settled.push(['one', clock.now(), e.message]); });
-  const two = services.callerQuery(async () => { order.push('two'); }).then(() => settled.push(['two', clock.now()]));
+  const one = services.callerQuery(async (scope) => { order.push('one'); return scope.prepareCallHierarchy(doc, WARM_AT); }, file).catch((e) => { settled.push(['one', clock.now(), e.message]); });
+  const two = services.callerQuery(async () => { order.push('two'); }, file).then(() => settled.push(['two', clock.now()]));
   await flush();
-  assert.deepEqual(order, ['one'], 'cold: one query at a time');
+  assert.deepEqual(order, ['one'], 'cold: one query asks the loading server, the other waits');
   await clock.advance(5000);
   assert.deepEqual(settled, [], 'not the 5 s deadline');
   await clock.advance(55000);
+  assert.deepEqual(settled, [], 'no 60 s deadline per query');
+  await clock.advance(60000);
   await Promise.all([one, two]);
-  assert.equal(settled[0][0], 'one');
-  assert.equal(settled[0][1], 60000, 'the 60 s cold deadline');
-  assert.deepEqual(order, ['one', 'two']);
+  const at = Object.fromEntries(settled.map(([name, ms]) => [name, ms]));
+  assert.deepEqual(at, { one: 120000, two: 120000 }, 'the load wait gives up 120 s after the first cold query');
+  assert.deepEqual(order, ['one', 'two'], 'past the give-up the waiting query runs');
 });
 
 test('F2 (review S2): a warm-up whose caller query was sent during the load and answers after the load ended does not make the server warm', async (t) => {
@@ -330,22 +332,22 @@ test('F2 (review S2): a warm-up whose caller query was sent during the load and 
   for (let i = 0; i < 50 && !held.length; i++) await flush();
   assert.equal(held.length, 1, 'the warm-up\'s caller query is in flight');
   // An ordinary caller query in flight across the load's end, too.
-  const query = services.callerQuery((scope) => scope.incomingCalls({}));
+  const query = services.callerQuery((scope) => scope.incomingCalls({}), file);
   for (let i = 0; i < 50 && held.length < 2; i++) await flush();
   endLoad({ ok: true });
   await preparing;
-  assert.equal(services.isWarm(), false);
+  assert.equal(services.isWarm(file), false);
   holdCalls = false;
   for (const release of held) release([]);
   await query;
   for (let i = 0; i < 20; i++) await flush();
-  assert.equal(services.isWarm(), false, 'answers sent before the load ended prove nothing');
+  assert.equal(services.isWarm(file), false, 'answers sent before the load ended prove nothing');
   // The warm-up asks again within its budget, after the load: that answer counts.
   let warmed = null;
   warming.then((v) => { warmed = v; });
   for (let i = 0; i < 40 && warmed === null; i++) { await clock.advance(500); await flush(); }
   assert.equal(warmed, true);
-  assert.equal(services.isWarm(), true);
+  assert.equal(services.isWarm(file), true);
 });
 
 test('F2 (review S3): a reload that ends with the tracker\'s "loaded" after an analysis trusted the probe resets the warm flags', async (t) => {
@@ -382,9 +384,9 @@ test('F2 (review S3): a reload that ends with the tracker\'s "loaded" after an a
   await provider.prepare({ ...ctx, warnings: [] });
   assert.equal(await services.warmUp({ file, side: 'head' }, WARM_AT), true, 'warmed while Roslyn reloads');
   editorTracker.note(2);
-  assert.equal(services.isWarm(), true, 'a non-loaded state does not reset');
+  assert.equal(services.isWarm(file), true, 'a non-loaded state does not reset');
   editorTracker.note(SERVER_STATE_LOADED);
-  assert.equal(services.isWarm(), false, 'the reload ended: the next caller queries run cold');
+  assert.equal(services.isWarm(file), false, 'the reload ended: the next caller queries run cold');
 });
 
 test('review N1: an item or reference list asked before a reload and answered after it does not mark the server warm', async (t) => {

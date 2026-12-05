@@ -99,7 +99,7 @@ async function queryHierarchy(services, doc, pos, { retryRejected = null, gate =
     const unreadable = !Array.isArray(listed) && listed && Array.isArray(listed.unreadable) ? listed.unreadable.filter((u) => typeof u === 'string') : [];
     return unreadable.length ? { ready: true, rows, unreadable } : { ready: true, rows };
   };
-  const send = () => (services.callerQuery ? services.callerQuery(run) : run(services));
+  const send = () => (services.callerQuery ? services.callerQuery(run, doc.file) : run(services));
   const ask = () => (gate ? gate(send) : send());
   try {
     return await ask();

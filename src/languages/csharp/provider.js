@@ -652,11 +652,12 @@ function createCsharpProvider({
   // The editor's services of the latest analysis that reached `prepare` (owner: the session's
   // resolver; this provider only resets them). When a C# load ends they are told
   // `expectReload()`: a warm-up that ran during the load was answered by a server still
-  // loading, so it proves nothing about the loaded projects, and the next caller queries run
-  // cold (one at a time, the long deadline). Read when the load ends, not when it started
-  // (review N1: a settings change may have built another resolver meanwhile). The services
-  // are shared by every language, so a C# load ending also puts TypeScript or Go queries
-  // back into the cold phase for a moment (review N2): a small cost, kept for one rule.
+  // loading, so it proves nothing about the loaded projects, and the next caller queries wait
+  // for the load again (one probe, the others waiting). Read when the load ends, not when it
+  // started (review N1: a settings change may have built another resolver meanwhile). The
+  // services are shared by every language and a reload resets every server's load wait, so a
+  // C# load ending also puts TypeScript or Go queries back into it for a moment (review N2):
+  // their first query answers at once and ends it, a small cost kept for one rule.
   /** @type {{ expectReload?: () => void }|null} */
   let lastServices = null;
   const serverLoaded = () => { if (lastServices && typeof lastServices.expectReload === 'function') lastServices.expectReload(); };
