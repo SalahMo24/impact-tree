@@ -5,8 +5,11 @@ v2 folds in an independent review (Fable, 2026-12-05): MCP pilot, deletion per p
 boundaries, a 90 s budget.
 
 Out of scope here: auditing the current test files one by one. Each phase maps only its own area's
-old files to rows and deletes the replaced ones (the skill's migration order); there is no big audit
-up front.
+old files (to know what it may delete) and deletes the replaced ones (the skill's migration order);
+there is no big audit up front.
+
+**The code is the source of truth, not the old tests.** What an area's rows cover comes from
+auditing the area's code paths, never from porting the old test cases (rule below, under Spec).
 
 ## Where we are
 
@@ -71,6 +74,16 @@ golden/
   row; no spec written ahead of rows.
 - Seed from text that is already a promise: MCP tool descriptions and schemas, `--help`,
   `docs/CODING_STYLE.md` §1.
+- **Rows come from the code.** Before writing an area's rows, audit the code behind its entry
+  point and list its paths: branches, lists and tables (name sets, attribute sets, rules),
+  outcomes, limits and codes. Each path gets one of: a row; a proposal to narrow it to what is
+  useful or to a better design (an owner decision, product change in its own PR); or a note that
+  it is unreachable from the entry point. Subagent briefs say "read `src/…` and enumerate its
+  paths", never "port `test/…`".
+- **Old tests are not the reference.** They decide only what an area may delete, and they are the
+  "old" side of the strength gate. Why: in G2 (#161) rows ported from old cases inherited their
+  blind spots; a blind gate round found two bugs neither suite saw (a C# attribute list no test
+  exercised, Go external test packages only checked through an import).
 - Open choices are listed only when they block the current PR; you decide them before rows are written.
 
 ## Strength gate, sized for this repo
