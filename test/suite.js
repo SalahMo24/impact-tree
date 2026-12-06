@@ -14,6 +14,10 @@
 // heapMb: the child gets --max-old-space-size=<heapMb>. Unit: megabytes. Default: node's own limit.
 // Exhaustion: the child dies with an out-of-memory error and the file is reported FAIL.
 //
+// costS: the file's time in a CI run, seconds, on the few files that take 2 s or more there. The
+// runner starts the longest first; with no test/.timings.json (CI, a fresh clone) these hints are the
+// only durations it has, so without them a long file listed late would start last and end the run.
+//
 // Adding a test file: list it in SUITE, or in EXCLUDED with the reason it does not run here.
 // checkCoverage() fails the runner when a file in test/ is in neither.
 
@@ -24,6 +28,7 @@ const path = require('node:path');
  * @typedef {object} SuiteEntry
  * @property {string} file repo-relative path, run with cwd = repo root
  * @property {number} [heapMb] --max-old-space-size for the child, megabytes
+ * @property {number} [costS] the file's time in CI (seconds); orders a run with no local timings
  * @property {'quick'|'full'|'golden'} tier
  */
 
@@ -69,22 +74,22 @@ const SUITE = [
   { file: 'test/local-symbols.test.js', tier: 'quick' },  // 2.3s
   { file: 'test/local-diff.test.js', tier: 'full' },  // 55.0s
   { file: 'test/git-async.test.js', tier: 'quick' },
-  { file: 'test/local-programs.test.js', tier: 'full' },  // 32.4s
+  { file: 'test/local-programs.test.js', costS: 4.2, tier: 'full' },  // 32.4s
   { file: 'test/syntax-regressions.test.js', tier: 'quick' },  // 0.8s
   { file: 'test/remote-regressions.test.js', tier: 'quick' },  // 1.2s
   { file: 'test/editor-regressions.test.js', tier: 'quick' },  // 3.2s
   { file: 'test/review-identity-regressions.test.js', tier: 'quick' },  // 2.1s
-  { file: 'test/engine-regressions.test.js', tier: 'full' },  // 63.1s
+  { file: 'test/engine-regressions.test.js', costS: 3.5, tier: 'full' },  // 63.1s
   { file: 'test/cqrs-cache.test.js', tier: 'quick' },  // 0.6s
   { file: 'test/resolver-ts-versions.test.js', tier: 'quick' },  // 0.3s
   { file: 'test/call-site-classifier.test.js', tier: 'quick' },  // 0.1s
   { file: 'test/unseen-users.test.js', tier: 'quick' },  // 2.6s
-  { file: 'test/caller-evidence.test.js', tier: 'full' },  // 5.6s
+  { file: 'test/caller-evidence.test.js', costS: 2.0, tier: 'full' },  // 5.6s
   { file: 'test/extension-commands.test.js', tier: 'full' },  // 20.7s
   { file: 'test/cancellation.test.js', tier: 'quick' },  // 4.2s
   { file: 'test/request-boundary.test.js', tier: 'quick' },  // 0.7s
   { file: 'test/session-lifecycle.test.js', tier: 'full' },  // 26.6s
-  { file: 'test/review-key.test.js', tier: 'full' },  // 33.7s
+  { file: 'test/review-key.test.js', costS: 2.6, tier: 'full' },  // 33.7s
   { file: 'test/load-typescript.test.js', tier: 'quick' },  // 0.6s
   { file: 'test/github-remote.test.js', tier: 'quick' },  // 0.2s
   { file: 'test/base-ref.test.js', tier: 'full' },  // 5.1s
@@ -131,7 +136,7 @@ const SUITE = [
   { file: 'test/review-threads.test.js', tier: 'quick' },  // 0.2s
   { file: 'test/review-threads-details.test.js', tier: 'quick' },  // 2.3s
   { file: 'test/viewed-sync.test.js', tier: 'quick' },  // 0.2s
-  { file: 'test/outside-functions.test.js', tier: 'full' },  // 20.3s
+  { file: 'test/outside-functions.test.js', costS: 2.0, tier: 'full' },  // 20.3s
   { file: 'test/test-reach.test.js', tier: 'full' },  // 11.2s
   { file: 'test/test-reach-view.test.js', tier: 'quick' },  // 0.2s
   { file: 'test/syntactic-index.test.js', tier: 'quick' },  // 1.3s
@@ -182,7 +187,7 @@ const SUITE = [
   { file: 'test/review-menus.test.js', tier: 'quick' },  // 0.1s
   { file: 'test/keep-resolvers.test.js', tier: 'quick' },
   { file: 'test/mcp-server.test.js', tier: 'quick' },
-  { file: 'golden/mcp/mcp.golden.test.js', tier: 'golden' },  // 13s
+  { file: 'golden/mcp/mcp.golden.test.js', costS: 12, tier: 'golden' },  // 13s
 ];
 
 /**
@@ -237,6 +242,7 @@ function checkCoverage(testDir) {
     listed.set(entry.file, entry);
     if (entry.tier !== 'quick' && entry.tier !== 'full' && entry.tier !== 'golden') problems.push(`${entry.file} has tier ${JSON.stringify(entry.tier)}`);
     if ((entry.tier === 'golden') !== entry.file.startsWith('golden/')) problems.push(`${entry.file}: golden files, and only they, live under golden/ with tier 'golden'`);
+    if (entry.costS !== undefined && !(typeof entry.costS === 'number' && entry.costS > 0)) problems.push(`${entry.file} has costS ${JSON.stringify(entry.costS)}; a positive number of seconds`);
     if (!fs.existsSync(path.join(testDir, '..', entry.file))) problems.push(`${entry.file} is listed in SUITE but does not exist`);
   }
   const onDisk = fs.readdirSync(testDir).filter((name) => name.endsWith('.js') && fs.statSync(path.join(testDir, name)).isFile());

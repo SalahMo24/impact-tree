@@ -149,16 +149,20 @@ function writeTimings(timings) {
 }
 
 /**
- * Longest known first; files never timed go first (their cost is unknown), in manifest order.
- * @param {Array<{file:string}>} entries selected entries, in manifest order
+ * Longest first. A file's duration is its local timing, else its manifest hint (`costS`). With local
+ * timings, a file with neither is new and goes first (its cost is unknown); with none (CI, a fresh
+ * clone), it goes after the hinted files. Ties keep manifest order.
+ * @param {Array<{file:string, costS?:number}>} entries selected entries, in manifest order
  * @param {Record<string, number>} timings seconds by file
- * @returns {Array<{file:string}>} the run order
+ * @returns {Array<{file:string, costS?:number}>} the run order
  */
 function schedule(entries, timings) {
-  const known = (e) => typeof timings[e.file] === 'number';
-  const unknown = entries.filter((e) => !known(e));
-  const timed = entries.filter(known).sort((a, b) => timings[b.file] - timings[a.file]);
-  return [...unknown, ...timed];
+  const unknownCost = Object.keys(timings).length ? Infinity : 0;
+  /** @param {{file:string, costS?:number}} e */
+  const cost = (e) => (typeof timings[e.file] === 'number' ? timings[e.file] : e.costS ?? unknownCost);
+  return entries.map((e, i) => ({ e, i, c: cost(e) }))
+    .sort((a, b) => (b.c - a.c) || (a.i - b.i))
+    .map((x) => x.e);
 }
 
 /**

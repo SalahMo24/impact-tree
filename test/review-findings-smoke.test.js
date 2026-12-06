@@ -40,10 +40,14 @@ test('a replaced caller query cannot overwrite the replacement analysis cache', 
     await flush();
     assert.equal(queries, 1);
     resolver.clear();
-    assert.deepEqual((await resolver.incomingWithStatus(target, 9)).callers, []);
+    // The replaced query's answer arrives after the replacement began. (Released here, not
+    // after the new query: cold queries run one at a time, so a new one waits for this turn.)
     held.resolve([{ from: { uri: vscode.Uri.file(caller), name: 'oldCaller',
       selectionRange: { start: { line: 0, character: 9 } } }, fromRanges: [] }]);
     await older;
+    assert.deepEqual((await resolver.incomingWithStatus(target, 9)).callers, [],
+      'the late answer must not land in the replacement cache');
+    assert.equal(queries, 2, 'the replacement asked the server itself');
     assert.deepEqual((await resolver.incomingWithStatus(target, 9)).callers, [],
       'expanding the new result must keep the new caller answer');
     assert.equal(queries, 2, 'the replacement answer remains cached');
