@@ -37,26 +37,29 @@ const { realClock } = require('../engine/clock');
  * The editor's services: `LanguageServices` plus the editor-only lifecycle the resolver
  * drives.
  * @typedef {import('../languages/types').LanguageServices & {
- *   callerQuery: <T>(run: (scope: import('../languages/types').LanguageServices) => Promise<T>) => Promise<T>,
+ *   callerQuery: <T>(run: (scope: import('../languages/types').LanguageServices) => Promise<T>, file: string) => Promise<T>,
  *   warmUp: (doc: import('../languages/types').DocRef, pos: number, options?: { timeoutMs?: number }) => Promise<boolean>,
- *   isWarm: () => boolean,
- *   isServerWarm: () => boolean,
+ *   isWarm: (file?: string) => boolean,
+ *   isServerWarm: (file?: string) => boolean,
  *   expectReload: () => void,
  *   beginAnalysis: () => void,
  *   forgetReferences: () => void,
  *   workspaceSymbols: (query: string, timeoutMs?: number) => Promise<Array<{ name: string, file: string }>|null>,
  * }} VscodeServices
- * - `isWarm()`: a caller query (incoming calls) answered, so the server has the project
- *   loaded and caller queries get the ordinary deadline.
- * - `isServerWarm()`: the server answered a call-hierarchy item or a non-empty reference
- *   list, which needs only one parsed file. Until then empty answers are retried, since a
- *   server that is not up answers nothing.
+ * - `isWarm(file)`: a caller query (incoming calls) answered from the file's language server,
+ *   so it has the project loaded and caller queries get the ordinary deadline. Without a
+ *   file: any language's server has.
+ * - `isServerWarm(file)`: the file's language server answered a call-hierarchy item or a
+ *   non-empty reference list, which needs only one parsed file. Until then empty answers are
+ *   retried, since a server that is not up answers nothing. Without a file: any server has.
  * - `expectReload()`: the server is about to reload its projects (a checkout moved the
  *   worktree under it), or a load just ended (C#): treat it as cold again. A warm-up or
  *   caller query sent before the call and answered after it does not make it warm again.
  * - `forgetReferences()`: drops every kept reference answer (a file changed).
- * - `beginAnalysis()`: a new analysis starts. Cold queries still queued from the previous
- *   one ask nothing and reject, and the new analysis gets the whole cold budget.
+ * - `beginAnalysis()`: a new analysis starts. Cold queries of the previous one still waiting
+ *   for a server's load ask nothing and reject at once. The query asking the server keeps
+ *   asking: its answer still proves the load is done, so the new analysis waits on the same
+ *   load and the same deadline.
  */
 
 /** A request ran past its deadline or hit the outstanding-request cap. */
@@ -126,6 +129,11 @@ const MAX_SWEEP_ENTRIES = 1000;
 
 /** Prefix of the per-request subdirectory a base-side copy is written in. */
 const BASE_COPY_PREFIX = 'base-';
+
+/** A cold probe giving its turn up (see coldScope); never leaves callerQuery. */
+class YieldTurn extends Error {
+  constructor() { super('cold caller query gave its turn up'); this.name = 'YieldTurn'; }
+}
 
 /** A failed request, with the reason shown to the reviewer as its message. */
 class ServiceError extends Error {
@@ -218,17 +226,22 @@ async function sweepBaseCopies(scratchDir, { clock = realClock, nowMs = clock.no
  *   384 ms in the live review) but stops a 27–92 s server stall from gating caller results.
  *   The provider keeps running; only this bounded wait ends. Exhausted: the request
  *   rejects, retryable.
- * - `coldQueryTimeoutMs` (default 60000, 1..120000): while the server is still loading its
- *   projects (after the window opens or a checkout), every query waits behind that load;
- *   eight parallel queries at five seconds each all time out. Until one caller query has
- *   answered (`isWarm()`), caller queries run one at a time (`callerQuery`), each allowed
- *   this long for the whole query. It is also the deadline of a document-symbol request
- *   until one has answered (the first may wait for the server to start); later ones get
- *   `queryTimeoutMs`.
- * - `coldBudgetMs` (default 120000, 0..600000): the total time cold caller queries may take
- *   in one analysis (`beginAnalysis()` resets it). Past it caller queries run in parallel
- *   at `queryTimeoutMs` again, and what times out is retryable (the session retries it
- *   once the server is up).
+ * - `coldQueryTimeoutMs` (default 60000, 1..120000): the deadline of a document-symbol
+ *   request until one has answered (the first may wait for the server to start); later ones
+ *   get `queryTimeoutMs`.
+ * - `coldBudgetMs` (default 120000, 0..600000): how long caller queries wait for a language
+ *   server's project load. While a server is still loading its projects (after the window
+ *   opens or a checkout), every query waits behind that load: eight parallel queries at
+ *   five seconds each all time out, and a request the editor sent cannot be withdrawn. So
+ *   until a caller query has answered from that server (`isWarm(file)`), one query at a
+ *   time asks it (the probe) and the others wait for it, sending nothing (`callerQuery`).
+ *   The wait ends on an event, not a timer: the moment the server answers a caller query,
+ *   every waiting query runs at once with the ordinary deadline. This bound is only the
+ *   give-up: it counts from the first caller query of the load (when the load began cannot
+ *   be seen from here), once per load, whatever analyses start meanwhile. Past it caller
+ *   queries run in parallel at `queryTimeoutMs`, and what times out is retryable (the
+ *   session retries it once the server is up); an answer after it still marks the server
+ *   ready. 0: no wait, warm from the start.
  * - `retries` (default 4, 0..20) and `retryDelayMs` (default 250, 0..10000): before the
  *   server is up, an empty call-hierarchy answer outside the cold phase is asked again up
  *   to `retries` times, waiting `retryDelayMs × attempt` between. Exhausted: rejects
@@ -278,17 +291,27 @@ function createVscodeServices({
 
   // State of the server as these services have seen it. Owner: these services, which the
   // resolver keeps for the window (src/session/readiness.js). Reset: `expectReload()`.
-  // `serverWarm`: see isServerWarm(). `callersReady`: see isWarm(). `symbolsAnsweredFor`:
-  // the file extensions (`.go`, …) whose server has answered a document-symbol request
+  // `symbolsAnsweredFor`: the file extensions (`.go`, …) whose server has answered a document-symbol request
   // with a list, so it is running; see `askSymbols`. Each language has its own server, so
   // one answering says nothing about another. Not reset by `expectReload()`: symbols need
   // no project load.
-  let serverWarm = false;
-  let callersReady = false;
+  //
+  // Load gates: that state per language server, since one server answering says nothing
+  // about another's load. Key: the file's language (`serverKeyOf`). A gate belongs to one
+  // load generation; the first use after `expectReload()` makes a new one. Fields:
+  // `serverWarm` (isServerWarm), `callersReady` (isWarm), `deadlineAt` (when the wait for
+  // the load gives up, see coldBudgetMs; null until the first cold caller query), `timer`
+  // (wakes the waiters then), `probing` (a cold query is asking the server), `waiters` (the
+  // wakes of cold queries waiting for it). Bound: one gate per language.
+  // `gaveUp`: the give-up timer ran (set by it, so a timer that runs a moment before the
+  // clock reaches `deadlineAt` still ends the wait).
+  /** @typedef {{ generation: number, serverWarm: boolean, callersReady: boolean, deadlineAt: number|null, timer: unknown, gaveUp: boolean, probing: boolean, waiters: Set<() => void> }} LoadGate */
+  /** @type {Map<string, LoadGate>} */
+  const gates = new Map();
   // Bumped by `expectReload()` (review S2): a request sent before a reload began must not set
   // `serverWarm`/`callersReady` when it answers after it, or a warm-up answered by a server
-  // still loading would mark the loaded server warm again. Each setter compares the value it
-  // captured before sending.
+  // still loading would mark the loaded server warm again. Each setter holds the gate it
+  // took before sending, and sets nothing on a gate of an earlier generation.
   let loadGeneration = 0;
   /** @type {Set<string>} */
   const symbolsAnsweredFor = new Set();
@@ -309,16 +332,80 @@ function createVscodeServices({
       (removed) => { if (removed) trace(`removed ${removed} leftover base-side cop${removed === 1 ? 'y' : 'ies'} from ${scratchDir}`); },
       (e) => trace(`sweeping leftover base-side copies in ${scratchDir} failed: ${e && e.message}`));
   }
-  // The cold phase (see coldQueryTimeoutMs). Owner: these services. `coldTurn` is the end
-  // of the queue of cold caller queries; each waits for the one before it. `coldSpentMs` is
-  // the time cold queries took in this analysis. `analysis` counts beginAnalysis() calls:
-  // a query that waited in the queue across one asks nothing, since the analysis that
-  // wanted its answer is gone. Reset: beginAnalysis() and expectReload() reset coldSpentMs.
-  /** @type {Promise<void>} */
-  let coldTurn = Promise.resolve();
-  let coldSpentMs = 0;
+  // `analysis` counts beginAnalysis() calls: a cold query that waited across one asks
+  // nothing, since the analysis that wanted its answer is gone. Owner: these services.
   let analysis = 0;
-  const coldPhase = () => !callersReady && coldSpentMs < coldBudgetMs;
+
+  /**
+   * The language server a file is asked of: its language's id, else its extension (a file
+   * outside the repository, or no repository). Each language has its own server.
+   * @param {unknown} file Absolute path.
+   */
+  function serverKeyOf(file) {
+    if (typeof file !== 'string') return '';
+    if (repoRoot) {
+      const rel = path.relative(repoRoot, file);
+      if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+        // Required here: the registry loads the language providers.
+        const language = require('../languages/index').languageFor(rel.split(path.sep).join('/'));
+        if (language) return language.id;
+      }
+    }
+    return path.extname(file).toLowerCase();
+  }
+
+  /** @param {unknown} file @returns {LoadGate} the current load's gate of the file's server */
+  function gateOf(file) {
+    const key = serverKeyOf(file);
+    let gate = gates.get(key);
+    if (!gate || gate.generation !== loadGeneration) {
+      gate = { generation: loadGeneration, serverWarm: false, callersReady: false, deadlineAt: null, timer: null, gaveUp: false, probing: false, waiters: new Set() };
+      gates.set(key, gate);
+    }
+    return gate;
+  }
+  /** @param {LoadGate} gate */
+  const isCurrent = (gate) => gate.generation === loadGeneration;
+  /** Runs every waiting query of the gate; each decides again what to do. @param {LoadGate} gate */
+  function wake(gate) {
+    const waiting = [...gate.waiters];
+    gate.waiters.clear();
+    for (const resume of waiting) resume();
+  }
+  /** @param {LoadGate} gate */
+  function stopTimer(gate) {
+    if (gate.timer !== null) { clock.clearTimeout(gate.timer); gate.timer = null; }
+  }
+  /** @param {LoadGate} gate */
+  function markServerWarm(gate) { if (isCurrent(gate)) gate.serverWarm = true; }
+  /** A caller query answered from the gate's load: the waiting queries go at once. @param {LoadGate} gate */
+  function markCallersReady(gate) {
+    if (!isCurrent(gate) || gate.callersReady) return;
+    gate.callersReady = true;
+    stopTimer(gate);
+    if (gate.deadlineAt !== null) trace(`language server answered caller queries ${Math.max(0, clock.now() - (gate.deadlineAt - coldBudgetMs))}ms after the first cold query`);
+    wake(gate);
+  }
+  /** @param {LoadGate} gate */
+  const gaveUp = (gate) => gate.gaveUp || (gate.deadlineAt !== null && clock.now() >= gate.deadlineAt);
+  /** The first cold caller query of a load starts the wait's one deadline. @param {LoadGate} gate */
+  function startLoadWait(gate) {
+    // A server that already answered (a warm-up) has no load to wait for.
+    if (gate.deadlineAt !== null || gate.callersReady) return;
+    gate.deadlineAt = clock.now() + coldBudgetMs;
+    if (coldBudgetMs <= 0) return;
+    gate.timer = clock.setTimeout(() => {
+      gate.timer = null;
+      gate.gaveUp = true;
+      trace(`language server did not answer a caller query within ${Math.round(coldBudgetMs / 1000)} s; caller queries no longer wait for its load`);
+      wake(gate);
+    }, coldBudgetMs);
+    if (clock.unref) clock.unref(gate.timer);
+  }
+  /** @param {(gate: LoadGate) => boolean} test @returns {boolean} whether a gate of the current load passes */
+  const anyGate = (test) => [...gates.values()].some((g) => isCurrent(g) && test(g));
+  /** @param {LoadGate} gate */
+  const coldPhase = (gate) => !gate.callersReady && !gaveUp(gate);
   // Requests sent and not yet settled (see MAX_OUTSTANDING_REQUESTS).
   let providerRequests = 0;
   // Never negative: time may pass between checking what is left and waiting for it.
@@ -349,6 +436,10 @@ function createVscodeServices({
   const slotWaiters = [];
   /** @type {WeakMap<object, () => void>} */
   const slotOfItem = new WeakMap();
+  // The load gate an item was prepared under: its incoming calls answering ends that load's
+  // wait. Owner: these services; entries go with their items.
+  /** @type {WeakMap<object, LoadGate>} */
+  const gateOfItem = new WeakMap();
   /** @returns {Promise<() => void>} */
   function takeSlot() {
     let released = false;
@@ -369,9 +460,10 @@ function createVscodeServices({
    * slot until `incomingCallsWithin` sends one of their incoming calls; otherwise the slot
    * is released when the server answers.
    * @param {{ uri: unknown, position: unknown }} at @param {number} timeoutMs
+   * @param {LoadGate} gate The load gate of the document's server.
    * @param {string} [label] Names the command in a timeout's reason.
    */
-  async function prepareItems(at, timeoutMs, label = 'vscode.prepareCallHierarchy') {
+  async function prepareItems(at, timeoutMs, gate, label = 'vscode.prepareCallHierarchy') {
     let expired = false;
     /** The slot the listed items hold, once they are listed. @type {{ release: (() => void)|null }} */
     const held = { release: null };
@@ -382,7 +474,7 @@ function createVscodeServices({
       try { items = await requestProvider('vscode.prepareCallHierarchy', [at.uri, at.position]); }
       catch (e) { release(); throw e; }
       if (expired || !Array.isArray(items) || !items.length) { release(); return items; }
-      for (const item of items) if (isObject(item)) slotOfItem.set(item, release);
+      for (const item of items) if (isObject(item)) { slotOfItem.set(item, release); gateOfItem.set(item, gate); }
       held.release = release;
       return items;
     };
@@ -528,7 +620,7 @@ function createVscodeServices({
    */
   async function incomingCallsWithin(item, timeoutMs) {
     const release = isObject(item) ? slotOfItem.get(item) : undefined;
-    const generation = loadGeneration;
+    const gate = (isObject(item) && gateOfItem.get(item)) || gateOf(isObject(item) ? fsPathOf(item.uri) : null);
     let calls;
     try {
       calls = await withDeadline(() => requestProvider('vscode.provideIncomingCalls', [item], release), timeoutMs, 'vscode.provideIncomingCalls', clock);
@@ -536,7 +628,7 @@ function createVscodeServices({
     // Refused before it was sent (the request cap) or timed out first: the item is done.
     finally { if (release) release(); }
     if (!Array.isArray(calls)) return null;
-    if (generation === loadGeneration) callersReady = true;
+    markCallersReady(gate);
     return toCallerRows(calls);
   }
 
@@ -551,18 +643,18 @@ function createVscodeServices({
     async prepareCallHierarchy(doc, pos) {
       if (unserved(doc)) return null;
       const at = editorPosition(doc, pos);
-      const maxAttempts = serverWarm ? 1 : retries + 1;
+      const maxAttempts = gateOf(doc.file).serverWarm ? 1 : retries + 1;
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
         // An answer to a request sent before a reload does not make the reloaded server warm (N1).
-        const generation = loadGeneration;
-        const items = await prepareItems(at, queryTimeoutMs);
-        if (Array.isArray(items) && items.length) { if (generation === loadGeneration) serverWarm = true; return items; }
-        if (serverWarm) break;           // the server is up: no hierarchy item for this symbol
+        const gate = gateOf(doc.file);
+        const items = await prepareItems(at, queryTimeoutMs, gate);
+        if (Array.isArray(items) && items.length) { markServerWarm(gate); return items; }
+        if (gateOf(doc.file).serverWarm) break;           // the server is up: no hierarchy item for this symbol
         onRetry();
         if (attempt < maxAttempts - 1) await sleep(retryDelayMs * (attempt + 1));
       }
       // Without an item from a server that is up, support for this symbol is unproven.
-      if (serverWarm) return [];
+      if (gateOf(doc.file).serverWarm) return [];
       throw new ServiceError('language server not ready', { retryable: true });
     },
     incomingCalls: (item) => incomingCallsWithin(item, queryTimeoutMs),
@@ -572,68 +664,77 @@ function createVscodeServices({
   };
 
   /**
-   * Asking while the server is loading: one deadline, `budgetMs`, for the whole caller
-   * query, polling until the file has a hierarchy item (a server that is not up answers
-   * none). The clock starts when the scope is made, just before its query runs.
-   * @param {number} budgetMs
+   * The probe's scope while its server is loading: everything is bounded by the load wait's
+   * deadline, and the hierarchy item is polled for (a server that is not up answers none).
+   * A probe whose item has not come within `queryTimeoutMs` while other queries wait gives
+   * its turn up (`YieldTurn`): its symbol may be one the server never prepares, and another
+   * query's may prove the load sooner. It waits again behind them, asking nothing.
+   * @param {LoadGate} gate
    * @returns {import('../languages/types').LanguageServices}
    */
-  function coldScope(budgetMs) {
-    const started = clock.now();
-    const left = () => budgetMs - (clock.now() - started);
+  function coldScope(gate) {
+    const left = () => (gate.deadlineAt === null ? 0 : gate.deadlineAt - clock.now());
     return {
       ...warmScope,
       async prepareCallHierarchy(doc, pos) {
         if (unserved(doc)) return null;
         const at = editorPosition(doc, pos);
+        const started = clock.now();
         for (let attempt = 1; left() > 0; attempt++) {
-          const generation = loadGeneration;
-          const items = await prepareItems(at, left());
-          if (Array.isArray(items) && items.length) { if (generation === loadGeneration) serverWarm = true; return items; }
-          if (serverWarm) return [];
+          const items = await prepareItems(at, left(), gate);
+          if (Array.isArray(items) && items.length) { markServerWarm(gate); return items; }
+          // A reload began while this asked: the empty answer may be the reloading server's,
+          // so it proves nothing; the query waits for the new load instead (callerQuery).
+          if (!isCurrent(gate)) throw new YieldTurn();
+          if (gate.serverWarm) return [];
+          if (gate.waiters.size && clock.now() - started >= queryTimeoutMs) throw new YieldTurn();
           onRetry();
           await sleep(Math.min(250 * attempt, 2000, left()));
         }
-        throw new ServiceError(`language server not ready after ${Math.round(budgetMs / 1000)} s`, { retryable: true });
+        throw new ServiceError(`language server not ready after ${Math.round(coldBudgetMs / 1000)} s`, { retryable: true });
       },
       incomingCalls: (item) => incomingCallsWithin(item, Math.max(1, left())),
     };
   }
 
   /**
-   * One caller query (see LanguageServices.callerQuery). Warm: `run` asks at once with the
-   * ordinary deadlines. Cold: it waits for the cold queries before it, then asks through a
-   * scope bounded by coldQueryTimeoutMs and what is left of coldBudgetMs; the turn is
-   * released when `run` settles. Inside `run`, ask through the scope it is given: the
-   * top-level methods do not apply the cold phase.
+   * One caller query (see LanguageServices.callerQuery), of `file`'s language server. Warm
+   * (the server answered a caller query, or the load wait gave up): `run` asks at once with
+   * the ordinary deadlines. Cold: one query at a time asks the server through the probe's
+   * scope (`coldScope`); the others wait, sending nothing, until the server answers (they
+   * then run warm, all at once), the probe ends without an answer (one of them probes
+   * next), the load wait gives up (they run warm), a new analysis begins (they reject) or a
+   * reload begins (they wait on the new load). Inside `run`, ask through the scope it is
+   * given: the top-level methods do not apply the cold phase.
    * @template T
    * @param {(scope: import('../languages/types').LanguageServices) => Promise<T>} run
+   * @param {string} file Absolute path of the document asked about; picks the server.
    * @returns {Promise<T>}
    */
-  async function callerQuery(run) {
-    if (!coldPhase()) return run(warmScope);
+  async function callerQuery(run, file) {
     const startedAnalysis = analysis;
-    /** @type {() => void} */
-    let release = () => {};
-    /** @type {Promise<void>} */
-    const turn = new Promise((resolve) => { release = () => resolve(); });
-    const before = coldTurn;
-    coldTurn = turn;
-    try {
-      await before;
+    for (;;) {
+      const gate = gateOf(file);
+      startLoadWait(gate);
+      if (!coldPhase(gate)) return run(warmScope);
+      if (!gate.probing) {
+        gate.probing = true;
+        try {
+          return await run(coldScope(gate));
+        } catch (e) {
+          if (!(e instanceof YieldTurn)) throw e;
+          trace('cold caller query got no hierarchy item; another query asks next');
+        } finally {
+          gate.probing = false;
+          // The waiting queries decide again: run warm, probe next, or reject.
+          wake(gate);
+        }
+        // Gave its turn up across a reload: ask again under the new load's gate.
+        if (!isCurrent(gate)) continue;
+      }
+      await new Promise((resolve) => { gate.waiters.add(() => resolve(undefined)); });
       // A new analysis began while this waited: its answer would be dropped, so ask nothing.
       if (startedAnalysis !== analysis) throw new ServiceError('caller query belongs to an earlier analysis');
-      // The server came up while this query waited: let the next one go at once.
-      if (!coldPhase()) { release(); return await run(warmScope); }
-      const t = clock.now();
-      try {
-        return await run(coldScope(Math.min(coldQueryTimeoutMs, coldBudgetMs - coldSpentMs)));
-      } finally {
-        coldSpentMs += clock.now() - t;
-        if (callersReady) trace(`language server answered caller queries after ${coldSpentMs}ms of cold queries`);
-      }
-    } finally {
-      release();
     }
   }
 
@@ -795,20 +896,20 @@ function createVscodeServices({
     // A query still running is shared only with one asked while the server was in the same
     // state: an empty list asked of a loading server is not trusted by its callers (they
     // retry), so a caller asking once the server is up must not be handed it.
-    let answer = known && (known.settled || known.warm === serverWarm) ? known.asked : null;
+    const gate = gateOf(doc.file);
+    let answer = known && (known.settled || known.warm === gate.serverWarm) ? known.asked : null;
     if (!answer) {
       const asked = locationsAt('vscode.executeReferenceProvider', doc, pos);
-      const entry = { asked, warm: serverWarm, settled: false };
+      const entry = { asked, warm: gate.serverWarm, settled: false };
       answer = asked;
       if (referencesAsked.size < MAX_CACHED_REFERENCES || referencesAsked.has(key)) referencesAsked.set(key, entry);
       // After a reset (beginAnalysis, expectReload) the entry is already gone, or another's.
       const forget = () => { if (referencesAsked.get(key) === entry) referencesAsked.delete(key); };
       // Kept only when trusted: a list, and non-empty or asked of a server that was up (an
       // empty list from a loading server is retried by its callers). A failure is never kept.
-      const generation = loadGeneration;
       asked.then((locations) => {
-        // A list asked before a reload says nothing about the reloading server.
-        if (Array.isArray(locations) && locations.length && generation === loadGeneration) serverWarm = true;
+        // A list asked before a reload says nothing about the reloading server (markServerWarm).
+        if (Array.isArray(locations) && locations.length) markServerWarm(gate);
         if (Array.isArray(locations) && (locations.length || entry.warm)) entry.settled = true;
         else forget();
       }, forget);
@@ -820,7 +921,8 @@ function createVscodeServices({
   // The first query pays for the language server loading the whole project (tens of
   // seconds on a large one). Concurrent queries all block behind it and each reports the
   // full wait. Warming up explicitly means that cost is paid once, ideally before the
-  // user asks for anything. Warm means a caller query answered (`callersReady`), not only
+  // user asks for anything. Warm means a caller query answered (`callersReady` of the file's
+  // server's load gate), not only
   // a hierarchy item: an item needs one parsed file, the callers need the project.
   /**
    * @param {import('../languages/types').DocRef} doc @param {number} pos
@@ -829,7 +931,7 @@ function createVscodeServices({
    */
   async function warmUp(doc, pos, { timeoutMs = 15000 } = {}) {
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120000) throw new RangeError('warm-up timeout must be 1..120000 ms');
-    if (callersReady) return true;
+    if (gateOf(doc.file).callersReady) return true;
     if (unserved(doc)) return false;
     const started = clock.now();
     const left = () => timeoutMs - (clock.now() - started);
@@ -838,18 +940,20 @@ function createVscodeServices({
       const p = offsetToPosition(doc.file, pos);
       if (!p) return false;
       const at = { uri: vscode.Uri.file(doc.file), position: new vscode.Position(p.line, p.character) };
-      const generation = loadGeneration;
+      const gate = gateOf(doc.file);
+      // A caller query answered from this load while the warm-up waited.
+      if (gate.callersReady) return true;
       try {
-        const items = await prepareItems(at, left(), 'language-server warm-up');
+        const items = await prepareItems(at, left(), gate, 'language-server warm-up');
         if (Array.isArray(items) && items.length && left() > 0) {
-          if (generation === loadGeneration) serverWarm = true;
+          markServerWarm(gate);
           const sent = () => releaseItems(items);
           try { await withDeadline(() => requestProvider('vscode.provideIncomingCalls', [items[0]], sent), left(), 'language-server warm-up', clock); }
           finally { sent(); }
           // A reload began while this was asked (review S2): the answer proves nothing about
           // the reloaded projects; warm again within what is left.
-          if (generation === loadGeneration) {
-            callersReady = true;
+          if (isCurrent(gate)) {
+            markCallersReady(gate);
             trace(`language server warm after ${clock.now() - started}ms`);
             return true;
           }
@@ -888,20 +992,21 @@ function createVscodeServices({
     callerQuery,
     warmUp,
     workspaceSymbols,
-    isWarm: () => callersReady,
-    isServerWarm: () => serverWarm,
+    isWarm: (file) => (file === undefined ? anyGate((g) => g.callersReady) : gateOf(file).callersReady),
+    isServerWarm: (file) => (file === undefined ? anyGate((g) => g.serverWarm) : gateOf(file).serverWarm),
     forgetReferences() { referencesAsked.clear(); },
     expectReload() {
       loadGeneration++;
-      serverWarm = false;
-      callersReady = false;
-      coldSpentMs = 0;
+      // Waiting queries wait again, on the new load's gate.
+      for (const gate of gates.values()) { stopTimer(gate); wake(gate); }
+      gates.clear();
       referencesAsked.clear();
     },
     beginAnalysis() {
       analysis++;
-      coldSpentMs = 0;
       referencesAsked.clear();
+      // The previous analysis's waiting queries reject at once; a probe keeps asking.
+      for (const gate of gates.values()) wake(gate);
     },
   };
 }

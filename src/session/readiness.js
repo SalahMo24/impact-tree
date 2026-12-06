@@ -126,7 +126,7 @@ function createReadiness(vscode, session, { log, getScratchDir = () => null, clo
           const t = await warmTarget(repo, resolver.services, changed);
           if (t) {
             const ok = await resolver.warmUp(t.file, t.pos);
-            if (!ok) log('language server still loading after the warm-up; caller searches wait for it one at a time, and any that time out are retried once it answers');
+            if (!ok) log('language server still loading after the warm-up; one caller search asks it while the others wait, and any that time out are retried once it answers');
           } else {
             log('no changed file to warm the language server with — skipping warm-up');
           }

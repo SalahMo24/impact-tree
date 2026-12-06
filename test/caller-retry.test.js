@@ -69,10 +69,10 @@ test('while cold, caller queries go one at a time; once one answers, the rest go
   });
 });
 
-test('a cold query gets the long deadline; one that still times out is retryable', async () => {
+test('a cold query waits for the load up to the load wait; one that still times out is retryable', async () => {
   const clock = createFakeClock();
   await withResolver(() => new Promise(() => {}), async ({ create, file }) => {
-    const resolver = create({ queryTimeoutMs: 20, coldQueryTimeoutMs: 1000, clock });
+    const resolver = create({ queryTimeoutMs: 20, coldBudgetMs: 1000, clock });
     let settled = false;
     const answer = resolver.callerState(file, 16).then((a) => { settled = true; return a; });
     await flush(); await clock.advance(20); await flush();
@@ -87,7 +87,7 @@ test('a cold query gets the long deadline; one that still times out is retryable
 test('past the cold budget, queries run in parallel again', async () => {
   const clock = createFakeClock();
   await withResolver(() => new Promise(() => {}), async ({ create, file, calls }) => {
-    const resolver = create({ queryTimeoutMs: 20, coldQueryTimeoutMs: 30, coldBudgetMs: 30, clock });
+    const resolver = create({ queryTimeoutMs: 20, coldBudgetMs: 30, clock });
     const queries = [7, 35, 63].map((pos) => resolver.incomingWithStatus(file, pos));
     await flush(); await flush();
     assert.equal(calls.incoming, 1);

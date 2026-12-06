@@ -2,8 +2,8 @@
 // The editor's LanguageServices (src/session/services-vscode.js) and the shared caller default
 // built on them (src/languages/callers-from-hierarchy.js), over a stubbed command API:
 // - a deadline that runs out and the outstanding-request cap reject, retryable;
-// - while cold, caller queries go one at a time within a budget, and a new analysis
-//   drops the ones still queued;
+// - while a server loads, one caller query asks it and the others wait (the load wait), and a new analysis
+//   drops the ones still waiting;
 // - malformed answers, and base-side documents without a scratch folder, are "no answer",
 //   never "nothing";
 // - base-side symbols are asked through a temporary copy, removed even when the request
@@ -164,8 +164,8 @@ test('while cold, caller queries run one at a time; a new analysis drops a queue
   const services = create();
   const gate = deferred();
   const order = [];
-  const first = services.callerQuery(async (scope) => { order.push('first'); await gate.promise; return scope.prepareCallHierarchy(doc, 7); });
-  const second = services.callerQuery(async () => { order.push('second'); return 'second'; });
+  const first = services.callerQuery(async (scope) => { order.push('first'); await gate.promise; return scope.prepareCallHierarchy(doc, 7); }, doc.file);
+  const second = services.callerQuery(async () => { order.push('second'); return 'second'; }, doc.file);
   await flush(); await flush();
   assert.deepEqual(order, ['first'], 'the second waits for the first');
   services.beginAnalysis();
@@ -178,42 +178,41 @@ test('while cold, caller queries run one at a time; a new analysis drops a queue
   assert.deepEqual(sent, ['vscode.prepareCallHierarchy']);
 });
 
-test('the cold phase ends with its budget: each cold query gets what is left, then queries are warm again', async (t) => {
+test('the load wait has one deadline from the first cold query; a new analysis does not restart it, a reload does', async (t) => {
   // A server that never has an item: not up.
   const { create, doc } = setup(t, (name) => (name === 'vscode.prepareCallHierarchy' ? [] : []));
   let retries = 0;
-  // The server answers at once, so all the time is the polling waits: 250 ms, then what is
-  // left of the query's deadline. The second query has only the 50 ms left of the budget.
   const clock = createFakeClock();
-  const services = create({ coldQueryTimeoutMs: 300, coldBudgetMs: 350, retries: 0, onRetry: () => { retries++; }, clock });
+  const services = create({ coldBudgetMs: 350, retries: 0, onRetry: () => { retries++; }, clock });
   const first = timed(clock, queryHierarchy(services, doc, 7));
-  await clock.advance(299);
-  assert.equal(first.at, null, 'the first cold query is still polling before its deadline');
+  await clock.advance(349);
+  assert.equal(first.at, null, 'the probe is still polling before the load wait ends');
   await clock.advance(1);
   await first.done;
   assert.deepEqual(first.value, { ready: false, reason: 'language server not ready after 0 s', retryable: true });
-  assert.equal(first.at, 300, 'the first cold query had its full deadline');
-  assert.equal(retries, 2, 'asked at 0 and 250 ms');
+  assert.equal(first.at, 350, 'the probe had the whole load wait');
+  assert.ok(retries >= 2, 'it polled for an item');
+  // The wait gave up: the ordinary path, which with no retries gives up at once.
   const second = timed(clock, queryHierarchy(services, doc, 7));
-  await clock.advance(50);
+  await clock.advance(0);
   await second.done;
-  assert.equal(second.value.retryable, true);
-  assert.equal(second.at - 300, 50, 'the second had only what was left of the budget');
-  // The budget is spent: the ordinary path, which with no retries gives up at once.
+  assert.deepEqual(second.value, { ready: false, reason: 'language server not ready', retryable: true });
+  assert.equal(second.at, 350, 'without waiting');
+  // A new analysis waits on the same load: no fresh wait (the time spent before it counts).
+  services.beginAnalysis();
   const third = timed(clock, queryHierarchy(services, doc, 7));
   await clock.advance(0);
   await third.done;
-  assert.deepEqual(third.value, { ready: false, reason: 'language server not ready', retryable: true });
-  assert.equal(third.at, 350, 'without waiting');
-  assert.ok(retries > 0);
+  assert.equal(third.value.reason, 'language server not ready');
+  assert.equal(third.at, 350);
   assert.equal(services.isWarm(), false);
-  // A new analysis gets the whole budget again.
-  services.beginAnalysis();
+  // A reload is a new load: a new wait from its first cold query.
+  services.expectReload();
   const again = timed(clock, queryHierarchy(services, doc, 7));
-  await clock.advance(300);
+  await clock.advance(350);
   await again.done;
   assert.equal(again.value.reason, 'language server not ready after 0 s');
-  assert.equal(again.at - 350, 300);
+  assert.equal(again.at - 350, 350);
   assert.equal(clock.pending(), 0, 'no timer left behind');
 });
 
@@ -533,4 +532,231 @@ test('a server that never lists symbols within the cold deadline is reported, re
   assert.match(asked.error.message, /listed no symbols within 0 s; it may still be starting/);
   assert.equal(asked.error.retryable, true);
   assert.equal(clock.pending(), 0);
+});
+
+// The load wait (`coldBudgetMs`): one wait per language server's load, ended by its first
+// caller answer, with one give-up deadline from the first cold query of the load.
+
+/** A stub editor for the load wait: `incoming(file, n)` answers the n-th incoming-calls request (1-based) of `file`'s item. */
+function loadSetup(t, { prepare = () => [{}], incoming, other = () => [] }) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'it-load-wait-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const text = 'export function target() {}\nexport function other() { target(); }\n';
+  const ts = path.join(dir, 'a.ts');
+  const go = path.join(dir, 'a.go');
+  fs.writeFileSync(ts, text);
+  fs.writeFileSync(go, 'package a\nfunc Target() {}\nfunc Other() { Target() }\n');
+  const asked = { incoming: 0 };
+  const byFile = new Map();
+  const vscode = {
+    Uri: vscodeStub.Uri,
+    Position: class { constructor(line, character) { Object.assign(this, { line, character }); } },
+    commands: { executeCommand: async (name, ...args) => {
+      if (name === 'vscode.prepareCallHierarchy') {
+        const items = await prepare(args[0].fsPath, args[1]);
+        return items.map((item) => ({ ...item, file: args[0].fsPath }));
+      }
+      if (name === 'vscode.provideIncomingCalls') {
+        asked.incoming++;
+        const file = args[0].file;
+        byFile.set(file, (byFile.get(file) || 0) + 1);
+        return incoming(file, byFile.get(file));
+      }
+      return other(name, args[0].fsPath);
+    } },
+  };
+  const clock = createFakeClock();
+  const services = createVscodeServices({ vscode, repoRoot: dir, clock });
+  return { services, clock, asked, ts: { file: ts, side: 'head' }, go: { file: go, side: 'head' } };
+}
+const never = () => new Promise(() => {});
+const settleAll = async (clock, ...all) => { await clock.advance(0); await Promise.all(all.map((x) => x.done)); };
+
+test('load wait: eight queries during a load send one request; its answer at 40 s runs the other seven at once', async (t) => {
+  const held = deferred();
+  const { services, clock, asked, ts } = loadSetup(t, { incoming: (_, n) => (n === 1 ? held.promise : []) });
+  const queries = [7, 8, 9, 10, 11, 12, 13, 14].map((pos) => timed(clock, queryHierarchy(services, ts, pos)));
+  await flush(); await flush();
+  assert.equal(asked.incoming, 1, 'one probe asks the loading server; the others send nothing');
+  await clock.advance(40000);
+  assert.equal(asked.incoming, 1);
+  assert.ok(queries.every((q) => q.at === null), 'no per-query deadline cut them off');
+  held.resolve([]);
+  await settleAll(clock, ...queries);
+  assert.equal(asked.incoming, 8);
+  assert.ok(queries.every((q) => q.at === 40000 && q.value.ready === true), 'all answered at the moment the server did');
+  assert.equal(services.isWarm(ts.file), true);
+  assert.equal(clock.pending(), 0, 'the give-up timer is gone once the server answered');
+});
+
+test('load wait: a new analysis rejects the old waiting queries at once and waits on the same probe', async (t) => {
+  const held = deferred();
+  const { services, clock, asked, ts } = loadSetup(t, { incoming: (_, n) => (n === 1 ? held.promise : []) });
+  const probe = timed(clock, queryHierarchy(services, ts, 7));
+  const old = timed(clock, queryHierarchy(services, ts, 8));
+  await flush(); await flush();
+  await clock.advance(30000);
+  services.beginAnalysis();
+  await until(() => old.at !== null, 'the old waiting query settled');
+  assert.equal(old.at, 30000, 'at once, not when the probe ends');
+  assert.equal(old.value.reason, 'caller query belongs to an earlier analysis');
+  const fresh = timed(clock, queryHierarchy(services, ts, 9));
+  await flush(); await flush();
+  assert.equal(asked.incoming, 1, 'no second probe: the running one still proves the load');
+  await clock.advance(10000);
+  held.resolve([]);
+  await settleAll(clock, probe, fresh);
+  assert.equal(fresh.at, 40000);
+  assert.equal(fresh.value.ready, true);
+  assert.equal(asked.incoming, 2);
+});
+
+test('load wait: on a stuck server, re-analyses never extend the wait past 120 s from the first cold query', async (t) => {
+  const { services, clock, asked, ts } = loadSetup(t, { incoming: never });
+  const first = timed(clock, queryHierarchy(services, ts, 7));
+  await flush(); await flush();
+  await clock.advance(50000);
+  services.beginAnalysis();
+  const second = timed(clock, queryHierarchy(services, ts, 8));
+  await clock.advance(50000);
+  services.beginAnalysis();
+  await until(() => second.at !== null, 'the second analysis\'s waiting query settled');
+  const third = timed(clock, queryHierarchy(services, ts, 9));
+  await clock.advance(19999);
+  assert.equal(asked.incoming, 1, 'still waiting on the first probe');
+  assert.equal(third.at, null);
+  await clock.advance(1);
+  await until(() => asked.incoming === 2, 'the waiting query ran once the wait gave up');
+  await first.done;
+  assert.equal(first.at, 120000, 'the probe ran out with the wait');
+  assert.equal(first.value.retryable, true);
+  await clock.advance(5000);
+  await third.done;
+  assert.equal(third.at, 125000, 'past the give-up: the ordinary 5 s deadline');
+  assert.equal(third.value.retryable, true);
+});
+
+test('load wait: a reload mid-wait starts a new probe and deadline; the old load\'s answer proves nothing', async (t) => {
+  const held = deferred();
+  const { services, clock, asked, ts } = loadSetup(t, { incoming: (_, n) => (n === 1 ? held.promise : never()) });
+  const before = timed(clock, queryHierarchy(services, ts, 7));
+  const waiting = timed(clock, queryHierarchy(services, ts, 8));
+  await flush(); await flush();
+  await clock.advance(10000);
+  services.expectReload();
+  await until(() => asked.incoming === 2, 'the waiting query probes the reloading server');
+  held.resolve([]);
+  await before.done;
+  assert.equal(services.isWarm(ts.file), false, 'an answer from before the reload does not end the new wait');
+  await clock.advance(119999);
+  assert.equal(waiting.at, null);
+  await clock.advance(1);
+  await waiting.done;
+  assert.equal(waiting.at, 130000, '120 s from the new load\'s first cold query');
+});
+
+test('load wait: a probe that fails hands the probe to a waiting query; the deadline stays', async (t) => {
+  /** @type {ReturnType<typeof createFakeClock>} */
+  let clockRef;
+  const fixture = loadSetup(t, { incoming: (_, n) => (n === 1 ? clockRef.sleep(10000).then(() => { throw new Error('server crashed'); }) : never()) });
+  const { services, clock, asked, ts } = fixture;
+  clockRef = clock;
+  const first = timed(clock, queryHierarchy(services, ts, 7));
+  const second = timed(clock, queryHierarchy(services, ts, 8));
+  await flush(); await flush();
+  await clock.advance(10000);
+  await first.done;
+  assert.match(first.value.reason, /server crashed/);
+  await until(() => asked.incoming === 2, 'the waiting query probes next');
+  await clock.advance(109999);
+  assert.equal(second.at, null);
+  await clock.advance(1);
+  await second.done;
+  assert.equal(second.at, 120000, 'the same deadline, from the first cold query');
+});
+
+test('load wait: a probe whose symbol never gets an item gives its turn up; another query proves the load', async (t) => {
+  const { services, clock, ts } = loadSetup(t, {
+    // Line 0 (`target`) never gets an item while loading; line 1 (`other`) does.
+    prepare: (_, at) => (at.line === 0 ? [] : [{}]),
+    incoming: () => [],
+  });
+  const stuck = timed(clock, queryHierarchy(services, ts, 16));
+  const other = timed(clock, queryHierarchy(services, ts, 45));
+  await flush(); await flush();
+  await clock.advance(4999);
+  assert.equal(other.at, null, 'waits while the probe polls');
+  await clock.advance(2000);
+  await other.done;
+  assert.equal(other.value.ready, true);
+  assert.ok(other.at <= 7000, `the turn passed after the probe's 5 s: ${other.at}`);
+  await stuck.done;
+  assert.deepEqual(stuck.value, { ready: false, reason: 'no call hierarchy item', retryable: false },
+    'once the server is up, the symbol is known to have no item');
+});
+
+test('load wait: each language server has its own; a stuck Go server never delays TypeScript', async (t) => {
+  const { services, clock, asked, ts, go } = loadSetup(t, { incoming: (file) => (file.endsWith('.go') ? never() : []) });
+  const goFirst = timed(clock, queryHierarchy(services, go, 20));
+  const goSecond = timed(clock, queryHierarchy(services, go, 36));
+  await flush(); await flush();
+  const tsQuery = timed(clock, queryHierarchy(services, ts, 7));
+  await tsQuery.done;
+  assert.equal(tsQuery.at, 0, 'TypeScript answered at once');
+  assert.equal(tsQuery.value.ready, true);
+  assert.equal(services.isWarm(ts.file), true);
+  assert.equal(services.isWarm(go.file), false, 'a TypeScript answer says nothing about the Go server');
+  assert.equal(asked.incoming, 2, 'one Go probe, one TypeScript query; the second Go query waits');
+  assert.equal(goFirst.at, null);
+  assert.equal(goSecond.at, null);
+});
+
+test('load wait: a warm-up\'s answer releases the waiting queries at once, though the probe is still asking', async (t) => {
+  const warmed = deferred();
+  const { services, clock, asked, ts } = loadSetup(t, { incoming: (_, n) => (n === 1 ? never() : n === 2 ? warmed.promise : []) });
+  const probe = timed(clock, queryHierarchy(services, ts, 7));
+  const waiting = timed(clock, queryHierarchy(services, ts, 8));
+  await flush(); await flush();
+  const warm = services.warmUp(ts, 16, { timeoutMs: 60000 });
+  await until(() => asked.incoming === 2, 'the warm-up asked');
+  await clock.advance(30000);
+  warmed.resolve([]);
+  assert.equal(await warm, true);
+  await waiting.done;
+  assert.equal(waiting.at, 30000, 'released by the warm-up\'s answer, not the probe or the give-up');
+  assert.equal(waiting.value.ready, true);
+  assert.equal(probe.at, null, 'the probe is still waiting for its own answer');
+});
+
+test('load wait: a server a warm-up proved ready starts no wait and leaves no timer', async (t) => {
+  const { services, clock, asked, ts } = loadSetup(t, { incoming: () => [] });
+  assert.equal(await services.warmUp(ts, 16), true);
+  const query = timed(clock, queryHierarchy(services, ts, 7));
+  await query.done;
+  assert.equal(query.value.ready, true);
+  assert.equal(asked.incoming, 2);
+  assert.equal(clock.pending(), 0, 'no give-up timer for a server that is up');
+});
+
+test('load wait: a probe whose empty answer comes from a server reloading meanwhile asks again under the new load', async (t) => {
+  const held = deferred();
+  let prepares = 0;
+  const { services, clock, ts } = loadSetup(t, {
+    // 1: the probe's, held across the reload and then empty; 2 on: the reloaded server's items.
+    prepare: () => (++prepares === 1 ? held.promise : [{}]),
+    incoming: () => [],
+    // A reference list proves the old load's server up (`serverWarm`), not its callers.
+    other: (name, file) => (name === 'vscode.executeReferenceProvider' ? [{ uri: vscodeStub.Uri.file(file), range: range(1, 27, 1, 33) }] : []),
+  });
+  assert.equal((await services.references(ts, 16)).length, 1);
+  assert.equal(services.isServerWarm(ts.file), true);
+  assert.equal(services.isWarm(ts.file), false);
+  const query = timed(clock, queryHierarchy(services, ts, 7));
+  await until(() => prepares === 1, 'the probe asked for its item');
+  services.expectReload();
+  held.resolve([]);
+  await clock.advance(0);
+  await query.done;
+  assert.equal(query.value.ready, true, 'not "no call hierarchy item": the empty answer was the reloading server\'s');
+  assert.equal(prepares, 2, 'asked again under the new load');
 });

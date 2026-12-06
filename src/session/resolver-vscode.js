@@ -116,7 +116,7 @@ function createVscodeResolver({
    */
   function hierarchyAt(file, pos, options) {
     const key = `${file}#${pos}`;
-    const warm = services.isWarm();
+    const warm = services.isWarm(file);
     const known = hierarchies.get(key);
     if (known && (known.settled || known.warm === warm)) return { asked: known.asked, shared: true };
     const asked = queryHierarchy(services, headDoc(file), pos, options);
@@ -128,7 +128,7 @@ function createVscodeResolver({
   }
 
   async function warmUp(file, pos, options) {
-    const wasWarm = services.isWarm();
+    const wasWarm = services.isWarm(file);
     const started = clock.now();
     const warm = await services.warmUp(headDoc(file), pos, options);
     if (warm && !wasWarm) stats.warmUpMs = clock.now() - started;

@@ -97,16 +97,16 @@ function createTypescriptEditorExtras({ ts, services, repoRoot, trace, filterInh
       // until the server is warm, then trust the answer. A non-empty answer makes the
       // services count the server as warm.
       let locs = [];
-      for (let attempt = 0; attempt < (services.isServerWarm() ? 1 : 5); attempt++) {
+      for (let attempt = 0; attempt < (services.isServerWarm(file) ? 1 : 5); attempt++) {
         try {
           locs = (await services.references(headDoc(file), offset)) || [];
         } catch (e) { throw new Error(`reference lookup failed: ${/** @type {Error} */ (e).message}`, { cause: e }); }
         if (locs.length) break;
-        if (services.isServerWarm()) break;
+        if (services.isServerWarm(file)) break;
         onWarmupRetry();
         await clock.sleep(250 * (attempt + 1));
       }
-      if (!locs.length) trace(`references: none for ${require('path').basename(file)}@${offset}${services.isServerWarm() ? '' : ' (server never warmed)'}`);
+      if (!locs.length) trace(`references: none for ${require('path').basename(file)}@${offset}${services.isServerWarm(file) ? '' : ' (server never warmed)'}`);
       const out = [];
       for (const l of locs) if (l.start != null) out.push({ file: l.file, offset: l.start });
       return out;
