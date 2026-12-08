@@ -16,6 +16,12 @@ on:
 permissions:
   contents: write
 
+# pipefail: a publish piped through tee must fail when the publish fails, not report tee's success
+# (an expired VSCE_PAT once left the Marketplace step green).
+defaults:
+  run:
+    shell: bash -eo pipefail {0}
+
 jobs:
   publish:
     runs-on: ubuntu-latest
