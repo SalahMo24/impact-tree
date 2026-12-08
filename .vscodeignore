@@ -19,16 +19,27 @@ node_modules/.bin/**
 node_modules/typescript/lib/tsserver*.js
 node_modules/typescript/lib/typingsInstaller.js
 node_modules/typescript/lib/tsc.js
-# The MCP server (src/mcp/server.js) loads these dependencies as CommonJS only. Type
-# declarations and zod's TypeScript sources are never loaded at run time. Scoped to these two
-# packages on purpose: typescript's lib.*.d.ts files ARE read at run time (see above).
-node_modules/@modelcontextprotocol/**/*.d.ts
-node_modules/@modelcontextprotocol/**/*.d.mts
-node_modules/@modelcontextprotocol/**/*.d.cts
-node_modules/zod/**/*.d.ts
-node_modules/zod/**/*.d.mts
-node_modules/zod/**/*.d.cts
+# Dependencies ship only what the extension loads at run time.
+# Type declarations are never loaded, except typescript's lib*.d.ts, which the bundled
+# TypeScript service reads at run time (re-included below).
+node_modules/**/*.d.ts
+node_modules/**/*.d.mts
+node_modules/**/*.d.cts
+!node_modules/typescript/lib/lib*.d.ts
+# Package docs.
+node_modules/**/*.md
+node_modules/**/.editorconfig
+# Packages loaded with require() only: their ES module builds are never read.
+node_modules/@modelcontextprotocol/**/*.mjs
+node_modules/zod/**/*.js
 node_modules/zod/src/**
+# dayjs: launder requires only its main file (dayjs.min.js).
+node_modules/dayjs/esm/**
+node_modules/dayjs/locale/**
+node_modules/dayjs/locale.json
+node_modules/dayjs/plugin/**
+# typescript: translated compiler messages (the extension shows no compiler diagnostics).
+node_modules/typescript/lib/*/**
 scripts/**
 # Local agent worktrees: full copies of the repository, never part of the extension.
 .claude/**
@@ -39,8 +50,13 @@ demo/**
 # README media. vsce rewrites the README's relative image links to the repository on GitHub
 # (raw/HEAD), so the store page loads them from there; the extension never reads them.
 images/readme/**
-scripts/**
 eslint-local/**
 eslint.config.js
 jsconfig.json
 .githooks/**
+# The golden test suite: test harness and rows, never loaded by the extension. Its harness holds
+# fake canary tokens that vsce's secret scan refuses to package.
+golden/**
+# Agent instructions for this repository.
+AGENTS.md
+CLAUDE.md
