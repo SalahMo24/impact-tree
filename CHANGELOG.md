@@ -1,15 +1,6 @@
 # Changelog
 
-## Unreleased
-
-- **Caller searches wait for a loading language server by its answer, not a fixed 60 s.**
-  While a server loads its project, one search asks it and the others wait; the moment it
-  answers, they all run. Each language's server has its own wait (a stuck Go server no longer
-  delays TypeScript, and a TypeScript answer no longer counts as Go being ready), with one
-  2-minute limit from the first search of the load. A new analysis joins the wait instead of
-  queueing behind the old analysis's search, and no longer loses part of its time to it.
-
-## 1.1.0 — 2026-12-02
+## 1.1.0 — 2026-12-08
 
 - **C# is analysed.** In VS Code with Microsoft's C# extension, a C# change lists its callers
   from the Roslyn language server; in the no-checkout preview, the CLI and editors without
@@ -49,6 +40,15 @@
   load, Impact Tree also asks the server for one type of another project, and treats a server
   that does not see it the same way. Calls under `#if`/`#else` and callers in projects outside
   the loaded solution are not counted as missed. A later search asks the server again.
+- **Caller searches wait for a loading language server by its answer, not a fixed 60 s.**
+  While a server loads its project, one search asks it and the others wait; the moment it
+  answers, they all run. Each language's server has its own wait (a stuck Go server no longer
+  delays TypeScript, and a TypeScript answer no longer counts as Go being ready), with one
+  2-minute limit from the first search of the load. A new analysis joins the wait instead of
+  queueing behind the old analysis's search, and no longer loses part of its time to it.
+- **The editor no longer stalls while an analysis reads git.** Git runs off the editor's
+  thread, and the branch and base file versions are read once per run; the longest freeze
+  during an analysis fell from up to about 1.1 s to under 0.4 s.
 - **Faster on large reviews.** The TypeScript service checks file versions once per turn
   instead of once per query (about 4 s of a 15 s analysis), the review tab renders once per
   update and only while it is visible, and impact paths detect each declaration's entry once.
