@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- **Cards, the review tab and connecting your agent are now experimental and off by default.**
+  Impact Tree focuses on the tree of changes and callers and the review loop around it. Turn
+  them back on with `impactTree.cardsAndAgent` and reload the window; stored agent results are
+  kept. An agent you connected before needs the setting on to read the review from the editor.
+  To remove its connection, turn the setting on and run **Disconnect my agent…**. Feedback
+  rounds are unchanged.
+- **The review no longer disappears behind a spinner** after its first rows are shown, in a
+  local review or a pull request preview.
+- **Pull request previews show their first rows sooner**: requests to GitHub that do not depend
+  on each other are made together.
+
 ## 1.1.0 — 2026-12-08
 
 - **C# is analysed.** In VS Code with Microsoft's C# extension, a C# change lists its callers

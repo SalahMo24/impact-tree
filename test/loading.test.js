@@ -76,7 +76,45 @@ test('the resolved callers show while the entry-point walk still runs; the final
   await run;
   assert.equal((await env.changeRows())[0].finding.callerState, 'none');
   assert.deepEqual(env.seen.errors, []);
-}, { changedSource: true }));
+}, { changedSource: true, settings: { cardsAndAgent: true } }));
+
+// Every state the view draws, read on each repaint as VS Code reads it, while the cards are held.
+async function drawnStates(env, start) {
+  const drawn = [];
+  const read = async () => {
+    const labels = (await env.tree().getChildren()).map((row) => row.label);
+    const state = labels.includes('Analysing…') ? 'spinner' : 'review';
+    if (drawn.at(-1) !== state) drawn.push(state);
+  };
+  env.tree().onDidChangeTreeData(() => { void read(); });
+  const reached = deferred(), gate = deferred();
+  const gather = async () => { reached.resolve(); await gate.promise; return {}; };
+  env.hooks.cardsEngine = { gatherLocalCardFacts: gather, gatherRemoteCardFacts: gather,
+    buildCardsFromFacts: () => ({ cards: [] }), addHints: async (cards) => cards };
+  const run = start();
+  await reached.promise;
+  await flush();
+  assert.equal((await env.changeRows()).length, 1, 'the finished review is on screen while the cards are read');
+  gate.resolve();
+  await run; await flush();
+  return drawn;
+}
+
+test('once a review is on screen the spinner never comes back, locally or in a preview', async () => {
+  await withEnv(async env => {
+    const row = pendingFinding('f', path.join(env.dir, 'a.ts'), 16);
+    env.hooks.localPrepared = o => ({ ...localResult(o, { findings: [row] }), callersPending: true });
+    env.hooks.localResolved = o => localResult(o, { findings: [row] });
+    env.hooks.localResult = o => localResult(o, { findings: [row] });
+    assert.deepEqual(await drawnStates(env, () => env.refresh()), ['spinner', 'review']);
+  }, { changedSource: true, settings: { cardsAndAgent: true } });
+  await withEnv(async env => {
+    const result = pr => ({ ...previewResult(pr), allChanged: [pendingFinding('f', path.join(env.dir, 'a.ts'), 9)] });
+    env.hooks.remotePrepared = pr => ({ ...result(pr), callersPending: true });
+    env.hooks.remoteResult = result;
+    assert.deepEqual(await drawnStates(env, () => env.preview(pull(7))), ['spinner', 'review']);
+  }, { settings: { cardsAndAgent: true } });
+});
 
 test('a replacement hides the older prepared result and discards its late completion', () => withEnv(async env => {
   env.hooks.localPrepared = o => ({ ...localResult(o, { findings: [pendingFinding('old', path.join(env.dir, 'a.ts'), 5)] }), callersPending: true });

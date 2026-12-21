@@ -8,7 +8,8 @@
 
 /**
  * - `noFolder`, `noGit`: nothing can be analysed here; the view is empty and says why.
- * - `busy`: a spinner row is shown (preparing, analysing, checking out).
+ * - `busy`: a spinner row is shown (preparing or analysing with no result of the run's own
+ *   yet, checking out).
  * - `problem`: message rows explain why a mode cannot run (e.g. no checkpoint).
  * - `error`: an analysis failed; the error is a row.
  * - `idle`: nothing has been analysed yet; the view is empty and offers the three ways in.
@@ -59,11 +60,12 @@ function isNothingChanged(result) {
 function viewStateOf({ repo = 'ok', phase, busy, state }) {
   if (repo !== 'ok') return repo;
   const result = state && state.result;
-  // A prepared result belongs to the current run and is safe to review while callers load;
-  // so is the result a caller retry refines (`retryingCallers`), and the resolved callers
-  // the run published while it still searches the entry points (`entryPointsPending`).
-  if ((phase === 'analysing' || phase === 'preparing' || busy) && result && (result.callersPending || state.retryingCallers || state.entryPointsPending)) return 'shown';
-  if (phase === 'starting' || phase === 'preparing' || phase === 'analysing' || phase === 'checkingOut' || busy) return 'busy';
+  if (phase === 'starting' || phase === 'checkingOut') return 'busy';
+  // While a run is busy, only a result that is its own is shown: one it published
+  // (`publishedByRun`: from its first rows until its cards are read, so the spinner never comes
+  // back over a review), or the one a caller retry refines (`retryingCallers`). An older one is not.
+  const reviewable = result && (result.callersPending || state.retryingCallers || state.publishedByRun);
+  if ((phase === 'preparing' || phase === 'analysing' || busy) && !reviewable) return 'busy';
   if (state && state.problem) return 'problem';
   if (!state || (!result && !state.error)) return 'idle';
   if (state.error) return 'error';

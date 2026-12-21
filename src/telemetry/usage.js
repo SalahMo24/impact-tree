@@ -83,7 +83,7 @@ function settingsProps(config, enums) {
     const v = config.get(key);
     if (v !== undefined) out[`set.${key}`] = words.includes(v) ? v : 'other';
   }
-  for (const key of ['analyseOnStartup', 'alwaysDiffCallers', 'prewarm', 'openPullRequestTab', 'fetchBase', 'filterInheritedOverReports']) {
+  for (const key of ['cardsAndAgent', 'analyseOnStartup', 'alwaysDiffCallers', 'prewarm', 'openPullRequestTab', 'fetchBase', 'filterInheritedOverReports']) {
     const v = config.get(key);
     if (typeof v === 'boolean') out[`set.${key}`] = v;
   }

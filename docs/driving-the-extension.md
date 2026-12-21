@@ -75,10 +75,12 @@ node scripts/drive.js view wait:lockRow dump:before cmd:impactTree.selectMode "p
 
 The `wait:` after the pick names text only the new review shows. Waiting for `lockRow` alone would pass at once on the old tree, before the new review is drawn.
 
-Check where a change's impact path ends, from the review tab (its text is in `review.txt`; CSS shows headings in capitals, so the file has `REACHES`):
+Check where a change's impact path ends, from the review tab (its text is in `review.txt`; CSS shows headings in capitals, so the file has `REACHES`). The tab needs
+`impactTree.cardsAndAgent`, off by default, so pass a settings file holding
+`{ "impactTree.cardsAndAgent": true }`:
 
 ```bash
-node scripts/drive.js --repo ../my-app view cmd:impactTree.openReview wait:Reaches dump shot:review
+node scripts/drive.js --repo ../my-app --settings cards.json view cmd:impactTree.openReview wait:Reaches dump shot:review
 ```
 
 ## Limits

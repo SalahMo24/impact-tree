@@ -55,11 +55,12 @@ function registerContentProviders(vscode, { prDocuments, repoRoot, gh, repoSlug,
     }),
     // base-revision contents for the left-hand side of the diff
     vscode.workspace.registerTextDocumentContentProvider('impacttree-base', {
-      provideTextDocumentContent(uri) {
+      // Off the extension host's thread: a blocked host freezes every view while git starts.
+      async provideTextDocumentContent(uri) {
         const { makeGit } = require('../engine/git');
         // wall-clock: log-only — how long reading a base document took, for the log
         const started = Date.now();
-        const text = makeGit(repoRoot(), { objectDirs: getObjectDirs() }).show(uri.query, uri.path);
+        const text = await makeGit(repoRoot(), { objectDirs: getObjectDirs() }).async.tryRaw(['show', `${uri.query}:${uri.path}`]);
         // A missing blob is expected for added files. Preserve the existing empty side,
         // but record it so a failed base read can be distinguished during diagnosis.
         // wall-clock: log-only — the duration logged
