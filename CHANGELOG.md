@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.0 — 2026-12-22
 
 - **Cards, the review tab and connecting your agent are now experimental and off by default.**
   Impact Tree focuses on the tree of changes and callers and the review loop around it. Turn
