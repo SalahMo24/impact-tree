@@ -64,6 +64,43 @@ test('PR analysis uses fresh head and merge base, including remote config inheri
   clearVirtualText();
 });
 
+test('a preview asks for the listing and the merge base together, and publishes nothing until the PR is known not to have moved', async () => {
+  const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(setImmediate); };
+  const gate = () => { const g = {}; g.promise = new Promise((resolve) => { g.open = resolve; }); return g; };
+  const pr = { number: 2, headSha: 'head', baseSha: 'tip', baseRef: 'main' };
+  for (const moved of [false, true]) {
+    clearVirtualText();
+    const asked = [], base = gate(), listing = gate(), again = gate(), texts = gate();
+    let published = 0, prReads = 0;
+    const names = Array.from({ length: 6 }, (_, i) => `f${i}.ts`);
+    const run = analyzeRemote({ ts, slug: {}, pr, repoRoot: root, concurrency: 1, onPrepared: () => { published++; }, gh: {
+      getPullRequest: async () => { if (++prReads === 1) return pr; asked.push('pr again'); await again.promise; return moved ? { ...pr, headSha: 'pushed' } : pr; },
+      mergeBase: async () => { asked.push('base'); await base.promise; return 'merge'; },
+      listPullRequestFiles: async () => { asked.push('listing'); await listing.promise; return { total: 6, files: names.map((p) => ({ path: p, oldPath: p, status: 'modified', patch: '@@ -1 +1 @@\n-old\n+new' })) }; },
+      fileAtRef: async (_s, p, ref) => { asked.push(p); await texts.promise; return p.startsWith('f') ? `export function a() { return '${ref}'; }\n` : null; },
+    } });
+    run.catch(() => {});
+    await settle();
+    assert.deepEqual([...asked].sort(), ['base', 'listing'], 'neither waits for the other');
+    base.open(); listing.open(); await settle();
+    assert.deepEqual([...asked].sort(), ['base', 'f0.ts', 'f0.ts', 'listing', 'pr again'], 'the texts load while the PR is read again');
+    if (moved) {
+      again.open(); await settle(); texts.open();
+      await assert.rejects(run, /changed while/);
+      await settle();
+      assert.ok(!asked.includes('f1.ts'), 'no further file is asked for once the PR moved');
+      assert.equal(published, 0);
+    } else {
+      texts.open(); await settle();
+      assert.ok(asked.includes('f5.ts'));
+      assert.equal(published, 0, 'every text is here, but the PR is not confirmed yet');
+      again.open(); await run;
+      assert.equal(published, 1);
+    }
+  }
+  clearVirtualText();
+});
+
 test('a preview stops asking for configuration once GitHub could not be reached, and says how many it skipped', async () => {
   const { remoteOptions, remotePackages, createConnectionFuse } = require('../src/engine/remote-config');
   const { GitHubNetworkError, GitHubHttpError } = require('../src/github/github-request');

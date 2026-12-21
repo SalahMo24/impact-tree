@@ -28,7 +28,8 @@ const NO_REPO_HINT = 'Open a git repository to review its changes.';
 
 /**
  * What the panel says with no row. `view` is the Review view's state (view-state.js).
- * @typedef {{ view: string }} MapModel
+ * `cardsAndAgent`: whether the agent can be connected (the setting of that name).
+ * @typedef {{ view: string, cardsAndAgent?: boolean }} MapModel
  */
 
 /** A line of the map: the sentence, with its link. @param {string} text @param {string} act @param {string} label */
@@ -49,8 +50,8 @@ function mapHtml(model) {
       + line('What your coding agent just changed: the uncommitted edits, reviewed like a teammate\'s.', 'agentEdits', 'Review the agent\'s edits')
       + '</ul><h4>Reading a review</h4><ul>'
       + line('Red: a caller wasn\'t updated, look there first. Amber: check by hand. No colour: fine.', 'legend', 'Legend')
-      + '</ul><h4>Your agent</h4><ul>'
-      + line('Cards that group the changes, notes beside the code, and feedback rounds.', 'connectAgent', 'Connect my agent')
+      + (model.cardsAndAgent ? '</ul><h4>Your agent</h4><ul>'
+        + line('Cards that group the changes, notes beside the code, and feedback rounds.', 'connectAgent', 'Connect my agent') : '')
       + '</ul></div>';
   }
   return '';

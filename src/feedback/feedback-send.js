@@ -264,7 +264,7 @@ async function chooseReviewAgent(vscode) {
   const unreachable = saved !== ASK_EACH_TIME && saved !== 'save' && !choices.some((c) => c.id === saved);
   const pick = await vscode.window.showQuickPick(items, {
     title: 'Impact Tree: Choose the agent that reviews with you',
-    placeHolder: unreachable ? `"${saved}" is saved but not available here; choose another` : 'Used by "Analyse with my agent" and "Send feedback"',
+    placeHolder: unreachable ? `"${saved}" is saved but not available here; choose another` : cfg.get('cardsAndAgent', false) ? 'Used by "Analyse with my agent" and "Send feedback"' : 'Used by "Send feedback"',
   });
   if (!pick || !pick.id) return null;
   await cfg.update('agent', pick.id, vscode.ConfigurationTarget.Global);

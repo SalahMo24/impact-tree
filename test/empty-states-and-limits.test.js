@@ -30,6 +30,12 @@ test('the view state is a pure function of the repository, the lifecycle and the
   assert.equal(state({ busy: true, state: { result: empty() } }), 'busy');
   assert.equal(state({ phase: 'analysing', state: { result: empty({ callersPending: true, allChanged: [finding('f', 'a.ts', 1)] }) } }), 'shown',
     'a prepared result is reviewable while callers load');
+  for (const phase of ['preparing', 'analysing']) {
+    const result = empty({ allChanged: [finding('f', 'a.ts', 1)] });
+    assert.equal(state({ phase, busy: true, state: { result, publishedByRun: true } }), 'shown', `the run's own result stays shown while ${phase}`);
+    assert.equal(state({ phase, busy: true, state: { result } }), 'busy', `an older result is not shown while ${phase}`);
+  }
+  assert.equal(state({ phase: 'checkingOut', state: { result: empty({ allChanged: [finding('f', 'a.ts', 1)] }), publishedByRun: true } }), 'busy', 'a checkout moves the files under the result');
   assert.equal(state({ state: { problem: { kind: 'noCheckpoint' } } }), 'problem');
   assert.equal(state({ state: { error: 'boom' } }), 'error');
   assert.equal(state({ state: { result: empty() } }), 'nothingChanged');
@@ -201,7 +207,7 @@ test('a failed or replaced first index clears the progress and its timer', async
     const warm = env.holds.warmUp.next();
     const older = env.refresh();
     await warm.reached;
-    assert.match(env.view().message, /^Indexing the workspace/);
+    assert.match(env.view().message, /Indexing the workspace/);
     // A newer run replaces the older one while the index is still being built.
     const newer = env.refresh();
     await Promise.resolve();

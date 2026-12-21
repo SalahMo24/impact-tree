@@ -300,13 +300,14 @@ test('what the user\'s agent said a change does: kind and line, before / after /
 
 test('with no row and nothing reviewed, the panel maps what can be reviewed; each line runs a command', () => {
   const { mapHtml } = require('../src/views/details/detail-panel-html');
-  const idle = buildDetailHtml(null, { result: null, nonce: NONCE, cspSource: CSP_SOURCE, map: { view: 'idle' } });
+  const idle = buildDetailHtml(null, { result: null, nonce: NONCE, cspSource: CSP_SOURCE, map: { view: 'idle', cardsAndAgent: true } });
   const text = textOf(idle);
   assert.doesNotMatch(text, /Select a change/, 'nothing to select');
   for (const heading of ['What you can review', 'Reading a review', 'Your agent']) assert.match(text, new RegExp(heading));
   for (const act of ['reviewBranch', 'pullRequests', 'agentEdits', 'legend', 'connectAgent']) assert.match(withoutScript(idle), new RegExp(`<button class="link" data-act="${act}">`));
   assert.doesNotMatch(withoutScript(idle), /\sstyle=|\son[a-z]+=/);
-  assert.equal(textOf(`<x>${mapHtml({ view: 'nothingChanged' })}</x>`), text, 'nothing changed: the same map');
+  assert.equal(textOf(`<x>${mapHtml({ view: 'nothingChanged', cardsAndAgent: true })}</x>`), text, 'nothing changed: the same map');
+  assert.doesNotMatch(mapHtml({ view: 'idle' }), /agent<|connectAgent/, 'no agent to connect while cards and agent are off');
   assert.match(textOf(`<x>${mapHtml({ view: 'noFolder' })}</x>`), /^Open a git repository/);
   assert.equal(mapHtml({ view: 'busy' }), '');
   assert.equal(mapHtml(null), '');

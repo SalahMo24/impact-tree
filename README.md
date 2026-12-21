@@ -38,23 +38,12 @@ runs in VS Code and Cursor, on TypeScript, JavaScript, Go, Python, Java and C#.
   or without your uncommitted edits.
 - **What your coding agent just changed.** The **Uncommitted (agent)** mode reviews the
   working tree the way you'd review a teammate's pull request, and **Since checkpoint**
-  reviews everything since a point you marked.
+  reviews everything since a point you marked. Write what you want changed on the lines
+  themselves, send it to your agent as a **feedback round**, and the next review shows what
+  it did about each item.
 
 Mark changes reviewed as you go; the review counts only what needs attention, so `2 need
 attention · 3 of 5 looked at` is the definition of done.
-
-## Bring your agent
-
-The callers are facts. What a change *means* is a question for whoever reads the code, and
-your agent can read a lot of it fast. Impact Tree gives Claude Code, Codex, Cursor or
-Copilot the review's facts through a local MCP server and asks for one thing back:
-
-- **Cards**: the changes grouped by what they do together, with the entry points each card
-  reaches, so a 40-file pull request reads as five things instead of forty.
-- **A note beside each change**, in the diff: what changed in behaviour, before and after,
-  and who it affects. The notes are for you; nothing is posted anywhere.
-- **Feedback rounds**: write what you want changed, send it to the agent, and the next
-  review shows what it did about each item.
 
 ## Install
 
@@ -399,7 +388,7 @@ until you mark it reviewed, and its tooltip and Details say why.
   view shows that row alone, with **Review something else…** above it to bring the pull
   requests and local modes back (the next review of another source hides them again); so a
   change sits two levels deep, not eight. The reviewed row carries
-  the review's controls (Open review, the agent button, Refresh, **Find the tests that
+  the review's controls (Refresh, **Find the tests that
   cover this review** until that search has run, Submit review or Send feedback; Show only
   needs attention and the rest in its `…` menu), and its hover
   lists the review's notices, such as a fetched base, files not analysed or a Preview's
@@ -445,10 +434,11 @@ until you mark it reviewed, and its tooltip and Details say why.
   workspace, not in `.git`. Old ones are removed automatically; **Clean up stored data**
   (the reviewed row's right-click menu) shows what is stored and deletes it on confirmation.
 
-### Your coding agent and the review tab
+### Experimental: cards, the review tab and your coding agent
 
-On in every window, with nothing to turn on. The bridge your agent talks to is a local
-socket in a private temporary folder, guarded by a token; nothing leaves your machine. Only
+Off by default. Turn on `impactTree.cardsAndAgent` and reload the window to use them; while it
+is off none of their work runs. Feedback rounds, above, do not need it. The bridge your agent
+talks to is a local socket in a private temporary folder, guarded by a token; nothing leaves your machine. Only
 reviews of a checked-out branch take part; a pull request preview does not.
 
 - **Cards** group a review's changes into related cards, with the entry points each card
@@ -474,8 +464,8 @@ reviews of a checked-out branch take part; a pull request preview does not.
   `submit_cards` call: cards in reading order and, for each change, whether its behaviour
   changed, may change, is new or is the same, with before / after / when and what it
   affects, plus at most five changes that need your attention.
-- **Choose my agent…** (the agent button on the reviewed row, its `…` menu, or the command
-  palette) switches the agent that reviews with you. The button shows the current agent's
+- **Choose my agent…** (in the command palette, and with this setting on also the agent button
+  on the reviewed row and its `…` menu) switches the agent that reviews with you. The button shows the current agent's
   icon (Claude Code, Codex, Cursor, Copilot, a clipboard for no agent). The picker groups
   the choices by agent, with how the prompt reaches it under each: Claude Code in a terminal
   or its VS Code panel, Codex in a terminal, Cursor's chat, the editor's chat, copying the
@@ -544,8 +534,9 @@ checkpoint, from a recorded SHA).
 | `impactTree.reachDepth` | `2` | caller levels searched for the tests that cover a change, from 1 to 6 |
 | `impactTree.tierA.maxFiles` | `300` | maximum files fetched for a no-checkout PR preview |
 | `impactTree.openPullRequestTab` | `true` | open the pull request tab when you preview or check out a PR from the list |
-| `impactTree.agent` | `ask` | the agent that reviews with you, used by **Analyse with my agent** and **Send feedback**: `claude`, `claude-vscode`, `codex`, `cursor-chat`, `chat`, `clipboard`, `save`, or `ask`; switch it with **Choose my agent…** |
-| `impactTree.reviewOrder` | `files` | list the review by `files` or by `cards` (a review without cards is listed by file); also **Order by card** / **Order by file** on the reviewed row |
+| `impactTree.cardsAndAgent` | `false` | experimental: cards, the review tab and connecting your coding agent; reload the window after changing it |
+| `impactTree.agent` | `ask` | the agent **Send feedback** (and **Analyse with my agent**) hands its prompt to: `claude`, `claude-vscode`, `codex`, `cursor-chat`, `chat`, `clipboard`, `save`, or `ask`; switch it with **Choose my agent…** |
+| `impactTree.reviewOrder` | `files` | list the review by `files` or by `cards` (needs `impactTree.cardsAndAgent`; a review without cards is listed by file); also **Order by card** / **Order by file** on the reviewed row |
 
 ## Logs and telemetry
 

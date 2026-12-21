@@ -99,6 +99,17 @@ function activate(context, { clock = realClock } = {}) {
   telemetry.event('activated', settingsProps(vscode.workspace.getConfiguration('impactTree'), enumSettingsOf(require('../package.json'))));
   reportCommand = (command) => telemetry.event('command.used', { command });
 
+  // Cards, the review tab and the agent connection (bridge, MCP registration, notes): off unless
+  // asked for, and then none of their work runs. Read once: they are wired at activation, so a
+  // change of the setting offers to reload the window.
+  const cardsAndAgent = vscode.workspace.getConfiguration('impactTree').get('cardsAndAgent', false) === true;
+  context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(async (e) => {
+    if (!e.affectsConfiguration('impactTree.cardsAndAgent')) return;
+    if ((vscode.workspace.getConfiguration('impactTree').get('cardsAndAgent', false) === true) === cardsAndAgent) return;
+    const pick = await vscode.window.showInformationMessage('Impact Tree: reload the window to apply the cards and agent setting.', 'Reload window');
+    if (pick === 'Reload window') await vscode.commands.executeCommand('workbench.action.reloadWindow');
+  }));
+
   // Local, so the closures below keep this activation's session after deactivate().
   // Snapshot checkpoints live in the extension's per-workspace storage, never in .git. Without a
   // storage folder there is no store and a checkpoint stays a plain HEAD commit.
@@ -111,7 +122,7 @@ function activate(context, { clock = realClock } = {}) {
   const getScratchDir = () => (context.storageUri
     ? path.join(context.storageUri.fsPath, 'impact-tree-base-documents')
     : path.join(os.tmpdir(), 'impact-tree-base-documents'));
-  const owned = createSession(vscode, { log, review, checkpoint: context.workspaceState.get('impactTree.checkpoint'), getObjectDirs, getTempDir, getScratchDir, clock, telemetry,
+  const owned = createSession(vscode, { log, review, checkpoint: context.workspaceState.get('impactTree.checkpoint'), getObjectDirs, getTempDir, getScratchDir, clock, telemetry, cards: cardsAndAgent,
     // After the second review, asks once for a GitHub star.
     onReviewFinished: createStarPrompt(vscode, { globalState: context.globalState, log, telemetry }).reviewFinished });
   session = owned;
@@ -211,7 +222,7 @@ function activate(context, { clock = realClock } = {}) {
   let reviewComments = null;
   let feedbackComments = null;
   const details = createDetailPanel(vscode, { provider, view, getState: () => owned.state, log,
-    checkoutAndAnalyse: (pr) => session.checkoutAndAnalyse(pr), agentChange: (id) => agentChangeOf(id),
+    checkoutAndAnalyse: (pr) => session.checkoutAndAnalyse(pr), agentChange: (id) => agentChangeOf(id), cardsAndAgent,
     // What the panel says with no row follows the view's state: the map while nothing is reviewed.
     viewState: () => viewStateOf({ repo: repoStatus, phase: owned.getPhase(), busy: owned.isBusy(), state: owned.state }) });
   context.subscriptions.push(...details.disposables);
@@ -242,6 +253,8 @@ function activate(context, { clock = realClock } = {}) {
     const keys = { ...contextKeysOf({ repo: repoStatus, phase: owned.getPhase(), busy: owned.isBusy(), state: owned.state }),
       // F3 hangs the title bar's Send feedback on it.
       'impactTree.hasFeedbackDrafts': feedbackDrafts.list().length > 0,
+      // Shows the commands and buttons of the cards, the review tab and the agent.
+      'impactTree.cardsAndAgent': cardsAndAgent,
       // L3 hangs the review row's "Find the tests that cover this review" on it: false until
       // the walk ran, and with no result.
       'impactTree.testReachComputed': Boolean(owned.state && owned.state.result && owned.state.result.testReachComputed),
@@ -385,7 +398,7 @@ function activate(context, { clock = realClock } = {}) {
   // head side of the review diff (L6). It follows the agent's result, the analysis, the
   // checks and the pull request's state; disposed with the window. Its actions start a
   // feedback draft or a GitHub draft, which the reviewer edits and sends; it sends nothing.
-  context.subscriptions.push(createAgentThreads(vscode, {
+  if (cardsAndAgent) context.subscriptions.push(createAgentThreads(vscode, {
     provider, log,
     getAgentReview: () => agentReviewNow(),
     // The head side of a file the shown review covers, for a local review and a preview alike.
@@ -466,82 +479,85 @@ function activate(context, { clock = realClock } = {}) {
     loadPrs().catch((err) => log(`github: reloading pull requests failed: ${err && err.message}`));
   }));
 
-  // The bridge to the user's own agent: a local socket in a private temporary folder, guarded
-  // by a token, started with the window and stopped with it. Nothing leaves the machine.
-  // `asked` reads the hand-off state made below; a submission only comes after activation.
-  const agentBridge = createAgentBridge(vscode, { session: owned, workspaceState: context.workspaceState, log, telemetry,
-    asked: () => agentCards.waiting !== null });
-  const agentConnect = createAgentConnect(vscode, { context, log });
-  context.subscriptions.push(agentBridge, agentConnect, vscode.commands.registerCommand('impactTree.connectAgent', () => agentConnect.connect()),
-    vscode.commands.registerCommand('impactTree.disconnectAgent', () => agentConnect.disconnect()),
-    vscode.commands.registerCommand('impactTree.chooseAgent', () => chooseReviewAgent(vscode)),
-    ...AGENT_BUTTONS.map((id) => vscode.commands.registerCommand(`impactTree.chooseAgent.${id}`, () => chooseReviewAgent(vscode))),
-    vscode.workspace.onDidChangeConfiguration((e) => { if (e.affectsConfiguration('impactTree.agent')) publishContext(); }));
-  agentBridge.start().catch((e) => log(`agent bridge: ${e && e.message}`));
-  // The launcher and the Copilot provider are offered for as long as the window is open.
-  agentConnect.prepareLauncher();
-  agentConnect.syncProvider(true);
+  // "Send feedback" hands rounds to the chosen agent too, so the picker is there in any case.
+  context.subscriptions.push(vscode.commands.registerCommand('impactTree.chooseAgent', () => chooseReviewAgent(vscode)));
+  if (cardsAndAgent) {
+    // The bridge to the user's own agent: a local socket in a private temporary folder, guarded
+    // by a token, started with the window and stopped with it. Nothing leaves the machine.
+    // `asked` reads the hand-off state made below; a submission only comes after activation.
+    const agentBridge = createAgentBridge(vscode, { session: owned, workspaceState: context.workspaceState, log, telemetry,
+      asked: () => agentCards.waiting !== null });
+    const agentConnect = createAgentConnect(vscode, { context, log });
+    context.subscriptions.push(agentBridge, agentConnect, vscode.commands.registerCommand('impactTree.connectAgent', () => agentConnect.connect()),
+      vscode.commands.registerCommand('impactTree.disconnectAgent', () => agentConnect.disconnect()),
+      ...AGENT_BUTTONS.map((id) => vscode.commands.registerCommand(`impactTree.chooseAgent.${id}`, () => chooseReviewAgent(vscode))),
+      vscode.workspace.onDidChangeConfiguration((e) => { if (e.affectsConfiguration('impactTree.agent')) publishContext(); }));
+    agentBridge.start().catch((e) => log(`agent bridge: ${e && e.message}`));
+    // The launcher and the Copilot provider are offered for as long as the window is open.
+    agentConnect.prepareLauncher();
+    agentConnect.syncProvider(true);
 
-  // "Analyse with my agent" and the agent's cards in the review. The waiting state and the
-  // shown head live in memory only; results live in the bridge's workspace state.
-  const agentCards = createAgentCardsState();
-  agentSource = () => ({ waiting: agentCards.waiting, showEngine: agentCards.showEngine, results: agentCards.head ? agentBridge.resultsFor(agentCards.head) : [] });
-  // What the agent said about the changes: the latest result for the shown head, unless the
-  // engine's cards are shown. Built once per stored result.
-  // One value per stored result, shown state and engine cards, so what the tree compares to
-  // find its rows stays the same object until one of them changes; the hand-off's state is
-  // added on each read.
-  /** @type {{ key: string|null, showEngine: boolean, cards: any, review: import('./agent/agent-review').AgentReview }|null} */
-  let reviewFor = null;
-  agentReviewNow = () => {
-    const src = agentSource();
-    if (!src) return NO_AGENT_REVIEW;
-    const cards = (owned.state && owned.state.cards) || null;
-    const latest = latestCardsResult(src.results);
-    const key = latest ? latest.key : null;
-    if (!reviewFor || reviewFor.key !== key || reviewFor.showEngine !== src.showEngine || reviewFor.cards !== cards) {
-      reviewFor = { key, showEngine: src.showEngine, cards, review: agentReviewOf({ ...src, waiting: null }, cards) };
-    }
-    return src.waiting ? { ...reviewFor.review, waiting: { askedAtText: clockText(src.waiting.askedAt) } } : reviewFor.review;
-  };
-  agentNotesNow = () => agentReviewNow().notes;
-  agentChangeOf = (id) => { const notes = agentNotesNow(); return notes ? notes.change(id) : null; };
-  // The review tab (U1): the board and the card-by-card review, in an editor tab.
-  const reviewTab = createReviewTab(vscode, {
-    getState: () => owned.state, repoRoot: () => { try { return session.repoRoot(); } catch { return null; } }, log,
-    agentPayload: () => { const src = agentSource(); if (!src || src.showEngine) return null; const latest = latestCardsResult(src.results); return latest ? latest.payload : null; },
-  });
-  context.subscriptions.push(...reviewTab.disposables, vscode.commands.registerCommand('impactTree.openReview', () => reviewTab.open()),
-    owned.onDidChangeAnalysis(() => reviewTab.refresh()), owned.onDidChangeCards(() => reviewTab.refresh()));
-  // Everything that shows the agent's result: Details, the review rows and lenses, the review tab, the menus.
-  const agentRedraw = () => { details.refresh(); provider.agentChanged(); reviewTab.refresh(); publishContext(); };
-  // The head of the review shown is read from the repository, so it arrives after the analysis does.
-  let headRead = 0;
-  const agentShowsAnything = () => { const src = agentSource(); return Boolean(src && (src.waiting || src.results.length)); };
-  const syncAgentHead = async () => {
-    const mine = ++headRead;
-    let head = null;
-    try { const ctx = await agentBridge.context(); head = ctx ? ctx.head : null; } catch (e) { log(`agent: could not read the head: ${e && e.message}`); }
-    if (mine !== headRead) return;
-    // Redraw only when the agent shows something for the old head or the new one: the bridge
-    // reads the head after every analysis, and a review the agent never saw looks the same.
-    const before = agentShowsAnything();
-    if (agentCards.headChanged(head) && (before || agentShowsAnything())) agentRedraw();
-  };
-  const analyseWithAgent = createAnalyseWithAgent(vscode, {
-    session: owned, bridge: agentBridge, state: agentCards, chooseAgent, ensureConnected: (id) => agentConnect.ensureConnected(id), log, telemetry, redraw: agentRedraw,
-  });
-  context.subscriptions.push(
-    vscode.commands.registerCommand('impactTree.analyseWithAgent', () => analyseWithAgent.run()),
-    vscode.commands.registerCommand('impactTree.cancelAgentWaiting', () => analyseWithAgent.cancelWaiting()),
-    vscode.commands.registerCommand('impactTree.toggleAgentCards', () => analyseWithAgent.toggle()),
-    vscode.commands.registerCommand('impactTree.showAgentCards', () => analyseWithAgent.toggle()),
-    // From the reviewed row's menu there is no key: undo the latest result of the shown head.
-    vscode.commands.registerCommand('impactTree.undoAgentResult', (key) => analyseWithAgent.undo(typeof key === 'string' ? key : agentReviewNow().resultKey)),
-    agentBridge.onDidStoreResult((e) => { agentCards.stored(e); agentRedraw(); }),
-    agentBridge.onDidRemoveResult(() => agentRedraw()),
-    owned.onDidChangeAnalysis(() => { void syncAgentHead(); }), owned.onDidChangeCards(() => { void syncAgentHead(); }));
-  void syncAgentHead();
+    // "Analyse with my agent" and the agent's cards in the review. The waiting state and the
+    // shown head live in memory only; results live in the bridge's workspace state.
+    const agentCards = createAgentCardsState();
+    agentSource = () => ({ waiting: agentCards.waiting, showEngine: agentCards.showEngine, results: agentCards.head ? agentBridge.resultsFor(agentCards.head) : [] });
+    // What the agent said about the changes: the latest result for the shown head, unless the
+    // engine's cards are shown. Built once per stored result.
+    // One value per stored result, shown state and engine cards, so what the tree compares to
+    // find its rows stays the same object until one of them changes; the hand-off's state is
+    // added on each read.
+    /** @type {{ key: string|null, showEngine: boolean, cards: any, review: import('./agent/agent-review').AgentReview }|null} */
+    let reviewFor = null;
+    agentReviewNow = () => {
+      const src = agentSource();
+      if (!src) return NO_AGENT_REVIEW;
+      const cards = (owned.state && owned.state.cards) || null;
+      const latest = latestCardsResult(src.results);
+      const key = latest ? latest.key : null;
+      if (!reviewFor || reviewFor.key !== key || reviewFor.showEngine !== src.showEngine || reviewFor.cards !== cards) {
+        reviewFor = { key, showEngine: src.showEngine, cards, review: agentReviewOf({ ...src, waiting: null }, cards) };
+      }
+      return src.waiting ? { ...reviewFor.review, waiting: { askedAtText: clockText(src.waiting.askedAt) } } : reviewFor.review;
+    };
+    agentNotesNow = () => agentReviewNow().notes;
+    agentChangeOf = (id) => { const notes = agentNotesNow(); return notes ? notes.change(id) : null; };
+    // The review tab (U1): the board and the card-by-card review, in an editor tab.
+    const reviewTab = createReviewTab(vscode, {
+      getState: () => owned.state, repoRoot: () => { try { return session.repoRoot(); } catch { return null; } }, log,
+      agentPayload: () => { const src = agentSource(); if (!src || src.showEngine) return null; const latest = latestCardsResult(src.results); return latest ? latest.payload : null; },
+    });
+    context.subscriptions.push(...reviewTab.disposables, vscode.commands.registerCommand('impactTree.openReview', () => reviewTab.open()),
+      owned.onDidChangeAnalysis(() => reviewTab.refresh()), owned.onDidChangeCards(() => reviewTab.refresh()));
+    // Everything that shows the agent's result: Details, the review rows and lenses, the review tab, the menus.
+    const agentRedraw = () => { details.refresh(); provider.agentChanged(); reviewTab.refresh(); publishContext(); };
+    // The head of the review shown is read from the repository, so it arrives after the analysis does.
+    let headRead = 0;
+    const agentShowsAnything = () => { const src = agentSource(); return Boolean(src && (src.waiting || src.results.length)); };
+    const syncAgentHead = async () => {
+      const mine = ++headRead;
+      let head = null;
+      try { const ctx = await agentBridge.context(); head = ctx ? ctx.head : null; } catch (e) { log(`agent: could not read the head: ${e && e.message}`); }
+      if (mine !== headRead) return;
+      // Redraw only when the agent shows something for the old head or the new one: the bridge
+      // reads the head after every analysis, and a review the agent never saw looks the same.
+      const before = agentShowsAnything();
+      if (agentCards.headChanged(head) && (before || agentShowsAnything())) agentRedraw();
+    };
+    const analyseWithAgent = createAnalyseWithAgent(vscode, {
+      session: owned, bridge: agentBridge, state: agentCards, chooseAgent, ensureConnected: (id) => agentConnect.ensureConnected(id), log, telemetry, redraw: agentRedraw,
+    });
+    context.subscriptions.push(
+      vscode.commands.registerCommand('impactTree.analyseWithAgent', () => analyseWithAgent.run()),
+      vscode.commands.registerCommand('impactTree.cancelAgentWaiting', () => analyseWithAgent.cancelWaiting()),
+      vscode.commands.registerCommand('impactTree.toggleAgentCards', () => analyseWithAgent.toggle()),
+      vscode.commands.registerCommand('impactTree.showAgentCards', () => analyseWithAgent.toggle()),
+      // From the reviewed row's menu there is no key: undo the latest result of the shown head.
+      vscode.commands.registerCommand('impactTree.undoAgentResult', (key) => analyseWithAgent.undo(typeof key === 'string' ? key : agentReviewNow().resultKey)),
+      agentBridge.onDidStoreResult((e) => { agentCards.stored(e); agentRedraw(); }),
+      agentBridge.onDidRemoveResult(() => agentRedraw()),
+      owned.onDidChangeAnalysis(() => { void syncAgentHead(); }), owned.onDidChangeCards(() => { void syncAgentHead(); }));
+    void syncAgentHead();
+  }
 
   publishContext();
 

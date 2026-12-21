@@ -97,23 +97,30 @@ async function analyzeRemote({
   const reachDepth = validateReachDepth(undefined, warnings);
   if (gh.getPullRequest) pr = await gh.getPullRequest(slug, pr.number, { signal });
   throwIfCancelled(signal);
-  const mergeBaseSha = pr.mergeBaseSha || (gh.mergeBase && await gh.mergeBase(slug, pr.baseSha, pr.headSha, { signal }));
+  trace(`PR #${pr.number}  head=${String(pr.headSha).slice(0, 8)}  base=${pr.baseRef}@${String(pr.baseSha || '?').slice(0, 8)}`);
+  onProgress({ phase: 'files', message: `listing files in #${pr.number}` });
+  // Each request waits only for what it needs: the merge base and the listing need the PR's
+  // commits, so they are asked together.
+  const [mergeBaseSha, listed] = await Promise.all([
+    pr.mergeBaseSha || (gh.mergeBase && gh.mergeBase(slug, pr.baseSha, pr.headSha, { signal })),
+    gh.listPullRequestFiles(slug, pr.number, { max: fileLimit, signal }),
+  ]);
   throwIfCancelled(signal);
   if (!mergeBaseSha) throw new Error('Cannot preview this PR without its merge base');
   pr = { ...pr, mergeBaseSha };
-
-
-  trace(`PR #${pr.number}  head=${String(pr.headSha).slice(0, 8)}  base=${pr.baseRef}@${String(pr.baseSha || '?').slice(0, 8)}`);
-  onProgress({ phase: 'files', message: `listing files in #${pr.number}` });
-  const listed = await gh.listPullRequestFiles(slug, pr.number, { max: fileLimit, signal });
-  throwIfCancelled(signal);
-  if (gh.getPullRequest) {
+  // The listing names no commit, so the PR is read again after it: a push in between would mix
+  // two revisions. The file texts are read at fixed commits, so they load meanwhile; nothing is
+  // published before this has passed.
+  const unmoved = (async () => {
+    if (!gh.getPullRequest) return;
     const after = await gh.getPullRequest(slug, pr.number, { signal });
     throwIfCancelled(signal);
     if (after.headSha !== pr.headSha || after.baseSha !== pr.baseSha) {
       throw new Error('The PR changed while its files were loading. Refresh to analyse the new revision.');
     }
-  }
+  })();
+  let stopReading = false;
+  unmoved.catch(() => { stopReading = true; });     // reported where `unmoved` is awaited
   if (listed.truncated || pr.changedFiles > listed.files.length) {
     warnings.push(`PR has ${pr.changedFiles ?? `${listed.totalIsLowerBound ? "at least " : ""}${listed.total}`} files; analysing the first ${fileLimit} (impactTree.tierA.maxFiles)`);
   }
@@ -140,6 +147,7 @@ async function analyzeRemote({
 
   if (!sourceFiles.length) {
     // Nothing changed to find callers of, so there is no test to look for either.
+    await unmoved;
     return { ...emptyResult(pr, listed, otherFiles, warnings, workers, basePaths), diffLines };
   }
 
@@ -165,7 +173,7 @@ async function analyzeRemote({
     }
   };
 
-  const contents = await mapLimit(sourceFiles, workers, async (f) => {
+  const readSource = async (f) => {
     const status = normaliseStatus(f.status);
     const [headText, baseText] = await Promise.all([
       status === 'deleted' ? null : grab('head', f.path, pr.headSha),
@@ -173,12 +181,17 @@ async function analyzeRemote({
     ]);
     onProgress({ phase: 'fetch', message: 'fetching files', done: ++fetched, total: fetchTotal });
     return { ...f, status, headText, baseText };
-  }, { signal });
-  const testContents = await mapLimit(testFiles, workers, async (f) => {
+  };
+  const readTest = async (f) => {
     const headText = await grab('head', f.path, pr.headSha);
     onProgress({ phase: 'fetch', message: 'fetching files', done: ++fetched, total: fetchTotal });
     return { path: f.path, headText };
-  }, { signal });
+  };
+  // One pool, the sources first, so the tests fill the workers the last sources leave idle.
+  const reads = [...sourceFiles.map((f) => () => readSource(f)), ...testFiles.map((f) => () => readTest(f))];
+  const [fetchedTexts] = await Promise.all([mapLimit(reads, workers, (read) => (stopReading ? null : read()), { signal }), unmoved]);
+  const contents = fetchedTexts.slice(0, sourceFiles.length);
+  const testContents = fetchedTexts.slice(sourceFiles.length);
   // Checked again before anything is registered: this run may have been replaced while
   // the last fetch was resolving, and its text must not stand in for the newer run's.
   throwIfCancelled(signal);

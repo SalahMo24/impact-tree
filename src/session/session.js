@@ -47,7 +47,7 @@ function untilCancelled(signal, promise) {
  * @param {*} vscode
  * @param {{ log: (m: string) => void, review: object, checkpoint?: string, indexingTickMs?: number, callerRetryWaitMs?: number,
  *   getObjectDirs?: () => string[], getTempDir?: () => string|undefined, getScratchDir?: () => string|null,
- *   clock?: import('../engine/clock').Clock, telemetry?: ReturnType<typeof import('../telemetry/telemetry').createTelemetry> }} opts
+ *   clock?: import('../engine/clock').Clock, cards?: boolean, telemetry?: ReturnType<typeof import('../telemetry/telemetry').createTelemetry> }} opts
  *   `checkpoint` is the review checkpoint restored from the workspace. `indexingTickMs` is
  *   how often the first-index elapsed time is refreshed; tests shorten it. `callerRetryWaitMs`
  *   bounds the wait for the language server before timed-out caller searches are retried
@@ -58,11 +58,12 @@ function untilCancelled(signal, promise) {
  *   removes what a crash leaves); undefined uses the OS temp folder. `getScratchDir` names the
  *   absolute folder for the language services' temporary base-side copies (asked once, when
  *   the resolver is created; see src/session/services-vscode.js); null serves no base-side symbols.
+ *   `cards`: whether runs read the entry points and build the cards; false asks for neither.
  *   `clock` (src/engine/clock.js) times the elapsed-seconds ticks, the caller-retry wait and
  *   the logged durations, and is handed to the resolver and the cross-file caller pool.
  */
 function createSession(vscode, { log: logToChannel, review, checkpoint, indexingTickMs = 1000, callerRetryWaitMs = 120000,
-  getObjectDirs = () => [], getTempDir = () => undefined, getScratchDir = () => null, clock = realClock, telemetry = NO_TELEMETRY,
+  getObjectDirs = () => [], getTempDir = () => undefined, getScratchDir = () => null, clock = realClock, telemetry = NO_TELEMETRY, cards: cardsEnabled = true,
   onReviewFinished = () => {} }) {
   if (!Number.isSafeInteger(callerRetryWaitMs) || callerRetryWaitMs < 1 || callerRetryWaitMs > 120000) throw new RangeError('callerRetryWaitMs must be 1..120000');
   // Required here rather than at module load: tests intercept analyze/git per activate.
@@ -86,6 +87,8 @@ function createSession(vscode, { log: logToChannel, review, checkpoint, indexing
     telemetry,
     // Called with the review key once a review's analysis has finished (src/session/star-prompt.js).
     onReviewFinished,
+    // Whether analyses build cards; pr-actions reads it too.
+    cardsEnabled,
     decorate: null,
     provider: null,
     previewPullRequest: null,
@@ -187,7 +190,7 @@ function createSession(vscode, { log: logToChannel, review, checkpoint, indexing
    * background and publishes the cards again with them. Called from a run that has published
    * `result`, before the run is released: the facts are gathered under the run's signal. A
    * failure becomes a note on the view (`cardsError`), never a rejection; the shown result is
-   * untouched. A run that is no longer current publishes nothing.
+   * untouched. A run that is no longer current publishes nothing, nor does a session without cards.
    * @param {{ id: number, signal: AbortSignal }} run
    * @param {{ result: any,
    *   gatherFacts: (signal: AbortSignal) => Promise<any>,
@@ -199,6 +202,7 @@ function createSession(vscode, { log: logToChannel, review, checkpoint, indexing
    * @returns {Promise<void>}
    */
   async function publishCards(run, { result, gatherFacts, hintsOptions, report = () => {} }) {
+    if (!cardsEnabled) return;
     abortHints();
     const controller = new AbortController();
     hintsController = controller;
@@ -292,9 +296,6 @@ function createSession(vscode, { log: logToChannel, review, checkpoint, indexing
       error: null,
       problem: null,
       retryingCallers: false,
-      // True only for the run's own publish of the resolved callers before its entry-point
-      // walk (analyseLocalRun's onResolved); the final result resets it.
-      entryPointsPending: false,
       ...extra,
     };
   }
@@ -374,7 +375,8 @@ function createSession(vscode, { log: logToChannel, review, checkpoint, indexing
     if (lifecycle.run.source.kind === 'pr') session.resolverOverride = expansionResolver;
     else session.localResolver = expansionResolver;
     if (source) session.state = { ...session.state, source };
-    viewStateFromResult(result, repo, viewExtras);
+    // Until the run is released the view shows this result although the run is busy.
+    viewStateFromResult(result, repo, { ...viewExtras, publishedByRun: true });
     if (source) notifyAnalysisChanged();     // a refreshed PR may have a new head commit
     return true;
   }
@@ -435,8 +437,8 @@ function createSession(vscode, { log: logToChannel, review, checkpoint, indexing
     if (lifecycle.run === record) {
       lifecycle.run = null;
       lifecycle.state = 'ready';
-      if (session.state && (session.state.retryingCallers || session.state.entryPointsPending)) {
-        session.state = { ...session.state, retryingCallers: false, entryPointsPending: false };
+      if (session.state && (session.state.retryingCallers || session.state.publishedByRun)) {
+        session.state = { ...session.state, retryingCallers: false, publishedByRun: false };
       }
       session.provider.refresh();
     }
@@ -757,9 +759,8 @@ function createSession(vscode, { log: logToChannel, review, checkpoint, indexing
       // The findings with their callers, before the entry-point walk the cards need: the
       // reviewer reads them while it runs. The expansion resolver follows with the result.
       onResolved: retry ? undefined : async (resolved) => {
-        // `entryPointsPending` marks it as this run's own, so the view shows it although the run is busy.
         const configure = await prepareLocalReview(source, repo, resolved, base, facts);
-        if (!completeAnalysisRun(run, { result: resolved, repo, expansionResolver: null, viewExtras: { entryPointsPending: true } })) return;
+        if (!completeAnalysisRun(run, { result: resolved, repo, expansionResolver: null })) return;
         configure();
         session.provider.refresh();
         log(`callers resolved in ${clock.now() - tStart}ms; the entry-point search for the cards continues`);
@@ -781,7 +782,7 @@ function createSession(vscode, { log: logToChannel, review, checkpoint, indexing
       deferTestReach: !(session.state && session.state.wantTestReach), // only one section needs it
       concurrency: cfg.get('concurrency', 8),
       onDirty: 'fallback',                   // never blank the view because a file is edited
-      impactPaths: true,                     // the entry points the cards show
+      impactPaths: cardsEnabled,             // the entry points the cards show
       makeResolver: () => session.resolver,
       // The same services the resolver asks: server-backed languages (Go) read their
       // symbols through them, under the same request cap and deadlines.

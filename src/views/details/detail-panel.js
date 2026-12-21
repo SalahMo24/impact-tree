@@ -86,14 +86,14 @@ const MAP_COMMANDS = Object.freeze({
  *   log: (message: string) => void,
  *   checkoutAndAnalyse?: (pr: any) => Promise<unknown>,
  *   agentChange?: (changeId: string) => any,
- *   viewState?: () => string,
+ *   viewState?: () => string, cardsAndAgent?: boolean,
  * }} deps `view` is the change view; `getState` the session state. `viewState` is the Review
  *   view's state (view-state.js), which chooses what the panel says with no row. `checkoutAndAnalyse`
  *   checks out a pull request and analyses it; a Preview's page offers it for the PR shown.
  *   `agentChange`: what the user's agent said a change does to behaviour, or null.
  * @returns {{ disposables: Array<{ dispose(): any }>, refresh: () => void }}
  */
-function createDetailPanel(vscode, { provider, view, getState, log, checkoutAndAnalyse = async () => undefined, agentChange = () => null, viewState = () => 'shown' }) {
+function createDetailPanel(vscode, { provider, view, getState, log, checkoutAndAnalyse = async () => undefined, agentChange = () => null, viewState = () => 'shown', cardsAndAgent = false }) {
   /** @type {any} */
   let webviewView = null;
   /** @type {Array<{ dispose(): any }>} */
@@ -154,7 +154,7 @@ function createDetailPanel(vscode, { provider, view, getState, log, checkoutAndA
     const nonce = crypto.randomBytes(16).toString('base64');
     const f = row && row.type === 'finding' ? row.finding : null;
     const said = f ? agentChange(`${f.relPath}#${f.namePos}`) : null;
-    const map = { view: viewState() };
+    const map = { view: viewState(), cardsAndAgent };
     const html = buildDetailHtml(row, { result: state && state.result, nonce, cspSource: webviewView.webview.cspSource, progress, agentChange: said, map });
     renderToken = nonce;
     renderedVersion = provider.reviewVersion();

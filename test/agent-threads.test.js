@@ -337,4 +337,4 @@ test('the extension creates the controller and registers the four actions; with 
   assert.equal(controller.threads.filter((t) => !t.disposed).length, 0, 'an analysis without an agent result');
   for (const name of Object.values(COMMANDS)) await env.run(name, { not: 'a thread' });
   assert.ok(env.commentController('impactTree.review') && env.commentController('impactTree.feedback'), 'beside the other two');
-}));
+}, { settings: { cardsAndAgent: true } }));

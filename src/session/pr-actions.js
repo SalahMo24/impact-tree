@@ -83,7 +83,7 @@ function createPrActions(vscode, session, { log, gh, repoSlug, githubRemote, sou
             ts, gh, slug, pr, repoRoot: repo,
             maxFiles: cfg.get('tierA.maxFiles', 300),
             concurrency: cfg.get('concurrency', 8),
-            impactPaths: true,                     // the entry points the cards show
+            impactPaths: session.cardsEnabled,     // the entry points the cards show
             onPrepared: (pending) => {
               // wall-clock: log-only — the duration logged
               if (publish(pending)) log(`preview: changed files ready in ${Date.now() - t0}ms; caller analysis continues`);
