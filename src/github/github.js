@@ -229,7 +229,10 @@ function createGitHub(vscode, { log = () => {}, fetch: fetchImpl, limits: overri
           ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      }, { endpoint, deadlineMs: limits.requestTimeoutMs, maxBytes, signal, passStatuses, clock });
+      }, {
+        endpoint, deadlineMs: limits.requestTimeoutMs, silenceMs: limits.silenceMs, maxBytes, signal, passStatuses, clock,
+        onSilence: () => log(`github: no answer from ${endpoint} for ${limits.silenceMs / 1000} s; asking again on another connection`),
+      });
     } catch (e) {
       // A revoked or under-scoped token looks identical to "no PRs" unless we say so.
       if (e instanceof GitHubAuthError) session = null;

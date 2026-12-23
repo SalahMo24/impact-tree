@@ -15,6 +15,16 @@ const { realClock } = require('../engine/clock');
  * - `requestTimeoutMs`: milliseconds, default 30,000. One request from sending to the
  *   last body byte, enforced by a timer in `fetchBounded`. Exhaustion: the request is
  *   aborted and rejects with `GitHubTimeoutError`.
+ * - `silenceMs`: milliseconds, default 12,000. How long a GET may go without response
+ *   headers before it is given up and sent once more, on another connection, with what is
+ *   left of `requestTimeoutMs`. Enforced by `fetchBounded`; no effect when it is not below
+ *   `requestTimeoutMs`. Why: the editor's `fetch` reuses connections, and one that died
+ *   without a word (sleep, a VPN or Wi-Fi change) never answers, while a new one does at
+ *   once. GitHub ends a request it has worked on for 10 seconds, so 12 seconds of silence
+ *   is the connection, not a slow answer. By then `fetch` has also closed the idle
+ *   connections of the same age, so the second sending gets a new one: it keeps them for 4
+ *   seconds, GitHub sending no `Keep-Alive` hint. A proxy that hints a longer time than
+ *   `silenceMs` can leave another dead one to be picked, and the deadline then ends it.
  * - `maxFileBytes`: bytes, default 2 MiB. The response to a file fetch, enforced in
  *   `fetchBounded` as chunks arrive, so peak memory is the limit plus one chunk.
  *   Exhaustion: the body is cancelled and the call rejects with
@@ -24,7 +34,7 @@ const { realClock } = require('../engine/clock');
  *   GraphQL queries and the response to a write (POST/PUT/PATCH/DELETE); enforced and
  *   exhausted the same way as `maxFileBytes`. `requestTimeoutMs` covers writes and
  *   GraphQL too. A request is sent again only when its connection failed before any
- *   response (`CONNECTION_RETRIES`), and only a GET: a write must not be sent twice. Any
+ *   response (`CONNECTION_RETRIES`) or stayed silent (`silenceMs`), and only a GET: a write must not be sent twice. Any
  *   other failure rejects with its typed error at once, so the caller decides. A rate
  *   limit rejects at once with `GitHubRateLimitError`; the extension never sleeps until
  *   the reset.
@@ -37,6 +47,7 @@ const { realClock } = require('../engine/clock');
  */
 const DEFAULT_LIMITS = Object.freeze({
   requestTimeoutMs: 30 * 1000,
+  silenceMs: 12 * 1000,
   maxFileBytes: 2 * 1024 * 1024,
   maxJsonBytes: 10 * 1024 * 1024,
   maxPullRequestPages: 10,
@@ -222,10 +233,13 @@ function rateLimitResetAt(headers, nowMs) {
  * @param {typeof fetch} fetchImpl
  * @param {string} url
  * @param {RequestInit} init Method, headers and body pass through unchanged; must not
- *   carry its own `signal`. The request is sent once whatever the method.
+ *   carry its own `signal`. A GET may be sent again (`CONNECTION_RETRIES`, `silenceMs`);
+ *   any other method is sent once.
  * @param {object} bounds
  * @param {string} bounds.endpoint Names the request in errors; carries no credentials.
  * @param {number} bounds.deadlineMs
+ * @param {number} [bounds.silenceMs] See DEFAULT_LIMITS; omitted: a silent request waits for the deadline.
+ * @param {() => void} [bounds.onSilence] Called when a silent request is about to be sent again.
  * @param {number} bounds.maxBytes
  * @param {AbortSignal} [bounds.signal]
  * @param {number[]} [bounds.passStatuses] Statuses returned with `text: null` instead of
@@ -242,7 +256,7 @@ function rateLimitResetAt(headers, nowMs) {
  * @throws {GitHubHttpError} Any other unaccepted non-2xx status.
  */
 async function fetchBounded(fetchImpl, url, init, bounds) {
-  const { endpoint, deadlineMs, maxBytes, signal, passStatuses = [], clock = realClock } = bounds;
+  const { endpoint, deadlineMs, silenceMs = Infinity, onSilence = () => {}, maxBytes, signal, passStatuses = [], clock = realClock } = bounds;
   if (signal && signal.aborted) throw new GitHubCancelledError(endpoint);
 
   const controller = new AbortController();
@@ -253,7 +267,9 @@ async function fetchBounded(fetchImpl, url, init, bounds) {
   };
   const onCallerAbort = () => stop(new GitHubCancelledError(endpoint));
   if (signal) signal.addEventListener('abort', onCallerAbort, { once: true });
-  const timer = clock.setTimeout(() => stop(new GitHubTimeoutError(endpoint, deadlineMs)), deadlineMs);
+  const deadlineIn = (/** @type {number} */ ms) => clock.setTimeout(() => stop(new GitHubTimeoutError(endpoint, deadlineMs)), ms);
+  let timer = deadlineIn(deadlineMs);
+  const isGet = init.method === undefined || init.method === 'GET';
 
   // Raced against every await, so a fetch that ignores its signal still stops on time.
   const stopped = new Promise((_, reject) => {
@@ -262,21 +278,55 @@ async function fetchBounded(fetchImpl, url, init, bounds) {
   stopped.catch(() => {});
   const until = (/** @type {Promise<any>} */ work) => Promise.race([work, stopped]);
 
+  /**
+   * Sends the request; null when `giveUpOnSilence` and no headers came within `silenceMs`.
+   * Each sending has its own signal, so giving one up does not stop the next.
+   * @param {boolean} giveUpOnSilence
+   */
+  const respond = async (giveUpOnSilence) => {
+    const sending = new AbortController();
+    controller.signal.addEventListener('abort', () => sending.abort(), { once: true });
+    const sent = fetchImpl(url, { ...init, signal: sending.signal });
+    if (!giveUpOnSilence) return until(sent);
+    /** @type {any} */
+    let silence;
+    const silent = new Promise((resolve) => {
+      silence = clock.setTimeout(() => {
+        // The deadline is set again here, not left running: after a sleep both are overdue
+        // at once, and the second sending must still get its time.
+        clock.clearTimeout(timer);
+        timer = deadlineIn(deadlineMs - silenceMs);
+        resolve(null);
+      }, silenceMs);
+    });
+    let res;
+    try { res = await until(Promise.race([sent, silent])); } finally { clock.clearTimeout(silence); }
+    if (res === null) {
+      sending.abort();
+      // A `fetch` that ignores its signal may still answer: free that connection.
+      sent.then((late) => late.body && late.body.cancel()).catch(() => {});
+    }
+    return res;
+  };
+
   /** @type {ReadableStreamDefaultReader<Uint8Array>|null} */
   let reader = null;
   try {
     let res;
     // A GET whose connection failed before any response is sent once more, within the same
-    // deadline (`CONNECTION_RETRIES`); the second failure names the network cause.
-    for (let attempt = 0; ; attempt++) {
+    // deadline (`CONNECTION_RETRIES`); the second failure names the network cause. One that
+    // stays silent is sent once more too (`silenceMs`).
+    let mayGiveUp = isGet && silenceMs < deadlineMs;
+    for (let failures = 0; ;) {
       try {
-        res = await until(fetchImpl(url, { ...init, signal: controller.signal }));
-        break;
+        res = await respond(mayGiveUp);
+        if (res) break;
+        mayGiveUp = false;
+        onSilence();
       } catch (error) {
         if (cause) throw cause;
         if (!isConnectionFailure(error)) throw error;
-        const retriable = (init.method === undefined || init.method === 'GET') && attempt < CONNECTION_RETRIES;
-        if (!retriable) throw new GitHubNetworkError(endpoint, error);
+        if (!isGet || failures++ >= CONNECTION_RETRIES) throw new GitHubNetworkError(endpoint, error);
       }
     }
     if (cause) throw cause;
