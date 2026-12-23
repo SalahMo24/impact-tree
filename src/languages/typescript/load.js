@@ -7,6 +7,7 @@
 const fs = require('fs');
 const path = require('path');
 const { typescriptRules } = require('./rules');
+const { FAILURE_CODES, failure } = require('../../engine/reason-codes');
 
 // Prefer the project's own TypeScript so analysis matches what the editor sees; fall
 // back to the repo root, then to whatever this extension was installed with.
@@ -67,7 +68,7 @@ function loadTypeScript(repo, projectDir) {
   const own = tryAt(__dirname);
   if (own) return own;
   try { return require('typescript'); } catch { /* not bundled */ }
-  throw new Error('typescript not resolvable — install it in the project or the repo, '
+  throw failure(FAILURE_CODES.TYPESCRIPT_UNAVAILABLE, 'typescript not resolvable — install it in the project or the repo, '
     + 'or reinstall the extension (it ships its own copy)'
     + (rejected.length ? `. Rejected: ${rejected.join(', ')} (no classic compiler API)` : ''));
 }

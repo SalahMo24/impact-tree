@@ -133,6 +133,66 @@ const ERROR_CODES = Object.freeze({
   EDITOR_REJECTED: 'editor-rejected',
 });
 
+/**
+ * Why an analysis run failed: the `code` of the error it rejects with, where the failure is a
+ * known outcome and not a bug. Error reports send it (`failureCodeOf`), so a code never holds
+ * anything from the repository. Upper case, as the codes of node's own errors.
+ */
+const FAILURE_CODES = Object.freeze({
+  /** The base branch or revision is not in this clone. */
+  BASE_UNRESOLVED: 'BASE_UNRESOLVED',
+  /** No remote to read the base branch from: an ambiguous choice or a bad setting. */
+  BASE_REMOTE_UNRESOLVED: 'BASE_REMOTE_UNRESOLVED',
+  /** The base and the head share no commit, or GitHub named none. */
+  NO_MERGE_BASE: 'NO_MERGE_BASE',
+  /** Checkpoint mode without a usable checkpoint. */
+  NO_CHECKPOINT: 'NO_CHECKPOINT',
+  /** A git command failed or timed out. */
+  GIT_FAILED: 'GIT_FAILED',
+  /** The pull request moved while its files were loading. */
+  PR_CHANGED: 'PR_CHANGED',
+  /** The pull request belongs to another repository than the GitHub remote. */
+  PR_OTHER_REPOSITORY: 'PR_OTHER_REPOSITORY',
+  /** No TypeScript compiler could be loaded. */
+  TYPESCRIPT_UNAVAILABLE: 'TYPESCRIPT_UNAVAILABLE',
+  /** A GitHub request without a session. */
+  NOT_SIGNED_IN: 'NOT_SIGNED_IN',
+  /** The editor has no global `fetch`. */
+  NO_FETCH: 'NO_FETCH',
+  /** Every other failure. */
+  UNCLASSIFIED: 'UNCLASSIFIED',
+});
+
+/** Codes of node's system errors that say why a run failed. */
+const SYSTEM_CODES = Object.freeze(['ENOENT', 'EACCES', 'EPERM', 'ENOTDIR', 'EISDIR', 'EMFILE', 'ENFILE', 'ENOSPC', 'ENOMEM', 'EAGAIN', 'E2BIG', 'ETIMEDOUT']);
+
+/** @type {Set<unknown>} */
+const FAILURE_SET = new Set([...Object.values(FAILURE_CODES), ...SYSTEM_CODES]);
+
+/**
+ * The code of a failure, closed: one of `FAILURE_CODES` or `SYSTEM_CODES`, whatever the
+ * error carries. A failed `execFile` of git has its exit status as `code` and is told by its `cmd`.
+ * @param {unknown} error
+ * @returns {string}
+ */
+function failureCodeOf(error) {
+  const e = /** @type {{ code?: unknown, cmd?: unknown }} */ (error && typeof error === 'object' ? error : {});
+  if (typeof e.code === 'string' && FAILURE_SET.has(e.code)) return e.code;
+  if (typeof e.cmd === 'string' && /^git\s/.test(e.cmd)) return FAILURE_CODES.GIT_FAILED;
+  return FAILURE_CODES.UNCLASSIFIED;
+}
+
+/**
+ * An error that carries its `FAILURE_CODES` code.
+ * @param {string} code @param {string} message @param {ErrorOptions} [options]
+ * @returns {Error & { code: string }}
+ */
+function failure(code, message, options) {
+  const error = Object.assign(new Error(message, options), { code });
+  Error.captureStackTrace(error, failure);     // the stack starts where it failed, not here
+  return error;
+}
+
 /** @type {Set<string>} */
 const CALLER_SET = new Set(Object.values(CALLER_CODES));
 
@@ -148,4 +208,4 @@ function callerCodesOf(answer) {
   return codes.length ? [...new Set(codes)] : [CALLER_CODES.UNCLASSIFIED];
 }
 
-module.exports = { CALLER_CODES, WALK_CODES, LOCATION_CODES, ERROR_CODES, callerCodesOf };
+module.exports = { CALLER_CODES, WALK_CODES, LOCATION_CODES, ERROR_CODES, FAILURE_CODES, callerCodesOf, failureCodeOf, failure };

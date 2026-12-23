@@ -1,6 +1,7 @@
 'use strict';
 const path = require('path');
 const { execFileSync, execFile, spawn } = require('child_process');
+const { FAILURE_CODES, failure } = require('./reason-codes');
 
 // A fetch can wait on the network or on a credential prompt nobody will ever answer.
 // Run it off the extension host's thread, with a deadline and prompts disabled.
@@ -106,7 +107,7 @@ function makeGit(repo, { objectDirs = [], env: extraEnv = {} } = {}) {
     child.on('error', (e) => { failed = failed || e; reject(failed); });
     child.on('close', (code) => {
       if (failed) return reject(failed);
-      if (code !== 0) return reject(new Error(stderr.trim().split('\n').pop() || `git ${args[0]} exited with ${code}`));
+      if (code !== 0) return reject(failure(FAILURE_CODES.GIT_FAILED, stderr.trim().split('\n').pop() || `git ${args[0]} exited with ${code}`));
       const out = Buffer.concat(chunks);
       resolve(binary ? out : out.toString('utf8'));
     });
@@ -344,7 +345,7 @@ async function resolveBase(git, spec, { fetch = false, allowLocal = false, remot
   if (spec && isRevExpression(spec)) {
     const sha = await g.revParse(spec);
     if (sha) return { ref: spec, sha, notes };
-    throw new Error(`cannot resolve base revision '${spec}'`);
+    throw failure(FAILURE_CODES.BASE_UNRESOLVED, `cannot resolve base revision '${spec}'`);
   }
   // No base given: the remote's default branch (`origin/HEAD`), not always `main`.
   const base = await baseOrDefault(git, spec, remoteName);
@@ -367,10 +368,10 @@ async function resolveBase(git, spec, { fetch = false, allowLocal = false, remot
   if (!allowLocal) {
     const known = await remoteDefaultBranchAsync(git, on.remote);
     const hint = known && known !== on.branch ? ` ${on.remote}'s default branch is ${known}: set impactTree.baseBranch to ${known}, or leave it empty to use the default.` : '';
-    throw new Error(`cannot resolve ${remote}. Fetch it, or pass allowLocal to fall back to local '${name}'.${hint}`);
+    throw failure(FAILURE_CODES.BASE_UNRESOLVED, `cannot resolve ${remote}. Fetch it, or pass allowLocal to fall back to local '${name}'.${hint}`);
   }
   const sha = localSha;
-  if (!sha) throw new Error(`cannot resolve base ref '${name}'`);
+  if (!sha) throw failure(FAILURE_CODES.BASE_UNRESOLVED, `cannot resolve base ref '${name}'`);
   notes.push(`WARNING: ${remote} not found — falling back to local ${name}; diff may include others' commits`);
   return { ref: name, sha, notes };
 }

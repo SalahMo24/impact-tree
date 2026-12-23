@@ -63,8 +63,9 @@
     },
     "$exception": {
       "owner": "SalahMo24",
-      "comment": "An error. Its type, where it happened and Impact Tree's own stack frames; never the error message.",
+      "comment": "An error. Its type, where it happened, a reason code and Impact Tree's own stack frames; never the error message.",
       "where": { "classification": "CallstackOrException", "purpose": "PerformanceAndHealth", "comment": "analysis, cards, or unhandled." },
+      "reason": { "classification": "CallstackOrException", "purpose": "PerformanceAndHealth", "comment": "Why it failed, as a code from a fixed list (FAILURE_CODES and SYSTEM_CODES in src/engine/reason-codes.js), or UNCLASSIFIED." },
       "source": { "classification": "SystemMetaData", "purpose": "PerformanceAndHealth", "comment": "For an analysis error: local, checkout or pr." }
     }
   }

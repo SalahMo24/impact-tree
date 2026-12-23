@@ -13,6 +13,7 @@ const path = require('path');
 const { createHash } = require('crypto');
 const { score } = require('./signature');
 const { changedSymbolKeys } = require('./changed-symbols');
+const { FAILURE_CODES, failure } = require('./reason-codes');
 const assert = require('node:assert/strict');
 const { hunkRangesFromPatch, hunkDeletionsFromPatch } = require('./patch');
 const { diffLinesFromPatch } = require('./diff-lines');
@@ -106,7 +107,7 @@ async function analyzeRemote({
     gh.listPullRequestFiles(slug, pr.number, { max: fileLimit, signal }),
   ]);
   throwIfCancelled(signal);
-  if (!mergeBaseSha) throw new Error('Cannot preview this PR without its merge base');
+  if (!mergeBaseSha) throw failure(FAILURE_CODES.NO_MERGE_BASE, 'Cannot preview this PR without its merge base');
   pr = { ...pr, mergeBaseSha };
   // The listing names no commit, so the PR is read again after it: a push in between would mix
   // two revisions. The file texts are read at fixed commits, so they load meanwhile; nothing is
@@ -116,7 +117,7 @@ async function analyzeRemote({
     const after = await gh.getPullRequest(slug, pr.number, { signal });
     throwIfCancelled(signal);
     if (after.headSha !== pr.headSha || after.baseSha !== pr.baseSha) {
-      throw new Error('The PR changed while its files were loading. Refresh to analyse the new revision.');
+      throw failure(FAILURE_CODES.PR_CHANGED, 'The PR changed while its files were loading. Refresh to analyse the new revision.');
     }
   })();
   let stopReading = false;
