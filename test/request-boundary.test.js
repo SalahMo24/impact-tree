@@ -122,6 +122,58 @@ test('a GET whose connection failed is sent once more; the second failure names 
   assert.equal(attempts, 1);
 });
 
+test('a GET that stays silent is given up and answered by a second sending, within the same deadline', async () => {
+  const clock = createFakeClock();
+  const signals = [];
+  const gh = await client((_url, { signal }) => {
+    signals.push(signal);
+    return signals.length === 1 ? new Promise(() => {}) : Promise.resolve(json(pr(1)));
+  }, {}, clock);
+  const answer = gh.getPullRequest(SLUG, 1);
+  await clock.advance(11_999);
+  assert.equal(signals.length, 1, 'not sent again before the silence limit');
+  await clock.advance(1);
+  assert.equal((await answer).number, 1);
+  assert.deepEqual(signals.map((s) => s.aborted), [true, true], 'the silent sending is aborted; the second one is released at the end');
+  assert.equal(clock.pending(), 0);
+
+  let sends = 0;
+  const dead = await client(() => { sends++; return new Promise(() => {}); }, {}, clock);
+  const from = clock.now();
+  const { at, error } = await rejectedAtDeadline(clock, dead.getPullRequest(SLUG, 1), 30_000);
+  assert.equal(error.name, 'GitHubTimeoutError');
+  assert.equal(at - from, 30_000, 'the whole deadline is not extended');
+  assert.equal(sends, 2, 'sent once more, not again and again');
+  assert.equal(clock.pending(), 0);
+});
+
+test('a silent GET is not sent again after the caller cancels, and a silent POST never is', async () => {
+  const clock = createFakeClock();
+  let sends = 0;
+  const gh = await client(() => { sends++; return new Promise(() => {}); }, {}, clock);
+  const stop = new AbortController();
+  const cancelled = assert.rejects(gh.getPullRequest(SLUG, 1, { signal: stop.signal }), isAnalysisCancelled);
+  await clock.advance(5000);
+  stop.abort();
+  await cancelled;
+  await clock.advance(30_000);
+  assert.equal(sends, 1);
+  const { error } = await rejectedAtDeadline(clock, gh.graphql('query { viewer { login } }'), 30_000);
+  assert.equal(error.name, 'GitHubTimeoutError');
+  assert.equal(sends, 2, 'a write is not sent twice');
+});
+
+test('a sleep past both limits still leaves the second sending its time', async () => {
+  const { fetchBounded } = require('../src/github/github-request');
+  let sends = 0;
+  const answer = fetchBounded(() => (++sends === 1 ? new Promise(() => {}) : Promise.resolve(json({}))), 'https://api.github.com/x', {},
+    { endpoint: '/x', deadlineMs: 60, silenceMs: 20, maxBytes: 1000 });
+  await flush();
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);     // real time passes, no timer runs: both are overdue
+  assert.equal((await answer).status, 200);
+  assert.equal(sends, 2);
+});
+
 test('a file fetch times out under the same deadline', async () => {
   const clock = createFakeClock();
   const gh = await client(() => new Promise(() => {}), { requestTimeoutMs: 20 }, clock);

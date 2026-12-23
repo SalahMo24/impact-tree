@@ -297,7 +297,7 @@ test('telemetry: activation, a failed preview and a finished one, with no PR tex
   assert.deepEqual(events.slice(0, 3).map((t) => t.name), ['activated', '$exception', 'analysis.finished']);
   assert.equal(events[0].data['set.analyseOnStartup'], false, 'activation carries the feature settings');
   assert.equal(events[0].data['set.githubRemote'], false, 'free text only as whether it is set');
-  assert.deepEqual(events[1].data, { source: 'pr', where: 'analysis' });
+  assert.deepEqual(events[1].data, { source: 'pr', where: 'analysis', reason: 'UNCLASSIFIED' });
   assert.equal(events[2].data.source, 'pr');
   assert.ok(env.seen.log.some((m) => m.startsWith('telemetry (not sent): analysis.finished')), 'a build without a key only logs the event');
   assert.ok(!JSON.stringify(env.seen.telemetry.map((t) => t.data)).includes('secret'));

@@ -556,7 +556,7 @@ What is sent:
 - the mode (`pr`, `checkpoint`…), the kind of review (local, checked-out PR, preview), and which agent (`claude-vscode`, `chat`…);
 - when an agent sends a result: which agent app sent it (`claude-code`, `cursor`…), its model family and version (`claude-opus` 5.5, `gpt` 5.1…) as the agent reports it, how many Impact Tree tools it called, and counts of what the answer holds (notes, pseudocode diffs, cards). An agent or model not on Impact Tree's list is sent as `other`;
 - for the GitHub star request: whether you chose star, no thanks, or closed it;
-- for an error: its type (for example `TypeError`), where in Impact Tree it happened, and the stack frames inside Impact Tree's own files;
+- for an error: its type (for example `TypeError`), where in Impact Tree it happened, a reason code from a fixed list (for example `BASE_UNRESOLVED`), and the stack frames inside Impact Tree's own files;
 - the extension, editor and OS versions, and the editor's anonymous machine id.
 
 What is never sent: your code, file or folder names, symbol names, repository, branch or pull

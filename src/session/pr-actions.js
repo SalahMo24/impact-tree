@@ -1,5 +1,6 @@
 'use strict';
 
+const { FAILURE_CODES, failure } = require('../engine/reason-codes');
 const { describeRemoteProblem, otherRepositoryProblem } = require('../github/github-remote');
 
 // Unlike the TypeScript provider's per-project loading, a preview cannot skip TypeScript
@@ -9,7 +10,7 @@ function loadTypeScriptForPreview(repo) {
   try {
     return loadTypeScript(repo, repo);
   } catch (e) {
-    throw new Error(`Preview needs TypeScript: ${e.message}`);
+    throw failure(FAILURE_CODES.TYPESCRIPT_UNAVAILABLE, `Preview needs TypeScript: ${e.message}`, { cause: e });
   }
 }
 
@@ -78,7 +79,7 @@ function createPrActions(vscode, session, { log, gh, repoSlug, githubRemote, sou
 
           const slug = repoSlug();
           const other = slug && otherRepositoryProblem(pr, slug);
-          if (other) throw new Error(other);
+          if (other) throw failure(FAILURE_CODES.PR_OTHER_REPOSITORY, other);
           const result = await analyzeRemote({
             ts, gh, slug, pr, repoRoot: repo,
             maxFiles: cfg.get('tierA.maxFiles', 300),

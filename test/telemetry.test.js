@@ -8,20 +8,46 @@ const { createFakeClock } = require('./fake-clock');
 const { createTelemetry, cleanProps, framesOf, createPostHogSender } = require('../src/telemetry/telemetry');
 const { analysisFinishedProps } = require('../src/telemetry/telemetry-events');
 
+const { FAILURE_CODES, failure, failureCodeOf } = require('../src/engine/reason-codes');
+
 const ROOT = '/ext/impact-tree';
+
+class TelemetryTrustedValue { constructor(value) { this.value = value; this.isTrustedTelemetryValue = true; } }
+
+/**
+ * What the editor's telemetry logger does to every string before the sender sees it (VS Code's
+ * telemetryUtils cleanData): paths go, and text that looks like a secret goes whole.
+ * `keepsExtensions`: newer VS Code keeps a path from `.vscode/extensions/` on.
+ */
+function editorCleans(value, keepsExtensions = false) {
+  if (value instanceof TelemetryTrustedValue) return value.value;
+  if (Array.isArray(value)) return value.map((v) => editorCleans(v, keepsExtensions));
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, editorCleans(v, keepsExtensions)]));
+  if (typeof value !== 'string') return value;
+  const text = value.replace(/(file:\/\/)?\/?([\w\-._@]+\/)+[\w\-._@]*/g, (p) => {
+    const kept = keepsExtensions && /\.vscode\/extensions\/.*$/.exec(p);
+    return `<REDACTED: user-file-path>${kept ? `/${kept[0]}` : ''}`;
+  });
+  return /(key|token|sig|secret|signature|password)[^a-zA-Z0-9]/i.test(text) ? '<REDACTED: Generic Secret>' : text;
+}
 
 /** A vscode stand-in whose telemetry logger calls the sender as the editor does when telemetry is on. */
 function fakeVscode({ enabled = true } = {}) {
   const loggers = [];
   return {
     loggers,
+    TelemetryTrustedValue,
     ExtensionMode: { Production: 1, Development: 2, Test: 3 },
     env: {
       machineId: 'm-1',
       createTelemetryLogger(sender) {
         const logger = {
           logUsage: (name, data) => { if (enabled) sender.sendEventData(`SalahMo24.impact-tree/${name}`, { 'common.os': 'darwin', ...data }); },
-          logError: (error, data) => { if (enabled) sender.sendErrorData(error, { 'common.os': 'darwin', ...data }); },
+          logError: (error, data) => {
+            if (!enabled) return;
+            const { name, message, stack } = editorCleans({ name: error.name, message: error.message, stack: error.stack });
+            sender.sendErrorData(Object.assign(new Error(message), { name, stack }), { 'common.os': 'darwin', ...editorCleans(data) });
+          },
           dispose: () => { if (sender.flush) return sender.flush(); },
         };
         loggers.push(logger);
@@ -92,7 +118,33 @@ test('an error report carries the type, where it happened and our frames — nev
   assert.equal(event.properties.source, 'local');
   assert.deepEqual(event.properties.$exception_list[0].type, 'RangeError');
   assert.equal(event.properties.$exception_list[0].mechanism.handled, true);
+  assert.deepEqual(event.properties.$exception_list[0].stacktrace.frames.map((f) => [f.filename, f.function, f.lineno]),
+    [['src/session/session.js', 'run', 5]], 'our frames survive the editor\'s cleaning, even when it drops the whole stack');
+  assert.ok(!('frames' in event.properties));
   assert.ok(!JSON.stringify(event).includes('secret'), 'no part of the message or the user\'s paths is sent');
+});
+
+test('an error report says why the run failed, by a code from our own list only', async () => {
+  const fetchImpl = fakeFetch();
+  const t = createTelemetry(fakeVscode(), { context: { extensionMode: 1, extensionPath: ROOT }, log: () => {}, fetchImpl, clock: createFakeClock({ startMs: 0 }), config: { key: 'k', host: 'https://ph.example' } });
+  t.error('analysis', failure(FAILURE_CODES.BASE_UNRESOLVED, 'cannot resolve origin/private-branch'));
+  t.error('analysis', Object.assign(new Error('x'), { code: 'private-branch' }));
+  await t.dispose();
+  const { batch } = fetchImpl.calls[0].body;
+  assert.deepEqual(batch.map((e) => [e.properties.reason, e.properties.$exception_list[0].value]),
+    [['BASE_UNRESOLVED', 'analysis (BASE_UNRESOLVED)'], ['UNCLASSIFIED', 'analysis']]);
+  assert.ok(!JSON.stringify(batch).includes('private-branch'));
+  assert.ok(!failure('X', 'm').stack.includes('reason-codes.js'), 'the stack starts at the failure, so failures are grouped apart');
+  assert.equal(failureCodeOf(Object.assign(new Error('x'), { code: 128, cmd: 'git rev-parse a' })), 'GIT_FAILED');
+  assert.equal(failureCodeOf(Object.assign(new Error('x'), { code: 'ENOENT', cmd: 'git rev-parse a' })), 'ENOENT');
+  assert.equal(failureCodeOf(null), 'UNCLASSIFIED');
+});
+
+test('an unhandled error keeps our frames where the editor keeps the extensions folder', () => {
+  const root = '/Users/me/.vscode/extensions/salahmo24.impact-tree-1.2.0';
+  const stack = editorCleans(['Error: x', `    at run (${root}/src/session/session.js:5:6)`,
+    `    at old (${root}1/src/a.js:1:2)`, '    at other (/Users/me/.vscode/extensions/a.b-1.0.0/x.js:1:2)', '    at mine (/Users/me/repo/a.js:1:2)'].join('\n'), true);
+  assert.deepEqual(framesOf(stack, root).map((f) => f.filename), ['<external>', '<external>', '<external>', 'src/session/session.js']);
 });
 
 test('an unhandled error the editor reports is marked unhandled', async () => {
@@ -139,7 +191,7 @@ test('a development host or a build without a key only logs what it would send',
     t.error('cards', new TypeError('secret'));
     await t.dispose();
     assert.equal(fetchImpl.calls.length, 0);
-    assert.deepEqual(logged, ['telemetry (not sent): activated {"common.os":"darwin","files":1}', 'telemetry (not sent): error TypeError at cards']);
+    assert.deepEqual(logged, ['telemetry (not sent): activated {"common.os":"darwin","files":1}', 'telemetry (not sent): error TypeError at cards (UNCLASSIFIED)']);
   }
 });
 

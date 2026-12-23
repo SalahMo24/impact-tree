@@ -11,6 +11,7 @@
 const {
   DEFAULT_LIMITS, fetchBounded, GitHubAuthError, GitHubResponseError, GitHubGraphQLError, GitHubRateLimitError,
 } = require('./github-request');
+const { FAILURE_CODES, failure } = require('../engine/reason-codes');
 
 /**
  * The parts of GitHub's responses this module reads, not the whole schema. Each raw type
@@ -215,9 +216,9 @@ function createGitHub(vscode, { log = () => {}, fetch: fetchImpl, limits: overri
   async function send({ url, endpoint, accept, maxBytes, signal, passStatuses, method = 'GET', body }) {
     if (!METHODS.has(method)) throw new TypeError(`unsupported HTTP method ${method}`);
     if (body !== undefined && method === 'GET') throw new TypeError('a GET request cannot carry a body');
-    if (!session) throw new Error('not signed in to GitHub');
+    if (!session) throw failure(FAILURE_CODES.NOT_SIGNED_IN, 'not signed in to GitHub');
     const client = fetchImpl || globalThis.fetch;
-    if (typeof client !== 'function') throw new Error('this editor build has no global fetch — cannot reach the GitHub API');
+    if (typeof client !== 'function') throw failure(FAILURE_CODES.NO_FETCH, 'this editor build has no global fetch — cannot reach the GitHub API');
     try {
       return await fetchBounded(client, url, {
         method,
@@ -228,7 +229,10 @@ function createGitHub(vscode, { log = () => {}, fetch: fetchImpl, limits: overri
           ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      }, { endpoint, deadlineMs: limits.requestTimeoutMs, maxBytes, signal, passStatuses, clock });
+      }, {
+        endpoint, deadlineMs: limits.requestTimeoutMs, silenceMs: limits.silenceMs, maxBytes, signal, passStatuses, clock,
+        onSilence: () => log(`github: no answer from ${endpoint} for ${limits.silenceMs / 1000} s; asking again on another connection`),
+      });
     } catch (e) {
       // A revoked or under-scoped token looks identical to "no PRs" unless we say so.
       if (e instanceof GitHubAuthError) session = null;

@@ -6,12 +6,14 @@
 // Privacy rule: the extension reads people's private code, so nothing sent names it. Event
 // properties are numbers, booleans and short words from our own fixed lists (`cleanProps`
 // drops anything else, such as a path or a symbol name). Error reports carry the error's
-// type, our own label for where it happened and stack frames inside the extension's own
-// files; never the error's message, which can quote a path, a branch or a PR title.
+// type, our own label for where it happened, a reason code from our own list and stack frames
+// inside the extension's own files; never the error's message, which can quote a path, a
+// branch or a PR title.
 // docs: telemetry.json lists every event; README "Telemetry" says the same for users.
 
 const path = require('path');
 const { realClock } = require('../engine/clock');
+const { FAILURE_CODES, failureCodeOf } = require('../engine/reason-codes');
 const CONFIG = require('./telemetry-config');
 
 const MAX_QUEUE = 200;        // events kept while PostHog cannot be reached; the rest are dropped
@@ -53,7 +55,7 @@ function framesOf(stack, root) {
     const m = /^\s*at (?:(.+?) \()?(.+?):(\d+):(\d+)\)?\s*$/.exec(line);
     if (!m) continue;
     const file = m[2].replace(/^file:\/\//, '');
-    const rel = root ? path.relative(root, file) : '';
+    const rel = root ? relativeToRoot(file, root) : '';
     const inside = !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
     const own = inside && !rel.split(path.sep).includes('node_modules');
     frames.push(inside ? {
@@ -63,6 +65,19 @@ function framesOf(stack, root) {
     if (frames.length >= MAX_FRAMES) break;
   }
   return frames.reverse();
+}
+
+/**
+ * A stack's file relative to the extension folder. VS Code redacts the start of a path before
+ * the sender sees it but, in newer versions, keeps `.vscode/extensions/<folder>/…`, so our own
+ * files are still told apart by the folder's name (it holds our id and version).
+ * @param {string} file @param {string} root
+ */
+function relativeToRoot(file, root) {
+  if (!file.startsWith('<REDACTED')) return path.relative(root, file);
+  const [, inFolder] = file.split(/[\\/]extensions[\\/]/);
+  const folder = path.basename(root);
+  return inFolder && /^[\\/]/.test(inFolder.slice(folder.length)) && inFolder.startsWith(folder) ? inFolder.slice(folder.length + 1) : '';
 }
 
 /** A function name from a stack frame, or `<anonymous>`; our code's names say nothing about the user's. */
@@ -123,16 +138,22 @@ function createPostHogSender({ key, host, distinctId, root, log, fetchImpl, cloc
     sendEventData(eventName, data) {
       push(eventName.slice(eventName.indexOf('/') + 1), cleanCommon(data));
     },
-    /** @param {Error} error @param {Record<string, any>} [data] */
+    /**
+     * @param {Error} error The editor's cleaned copy: its stack has `<REDACTED: …>` for every path.
+     * @param {Record<string, any>} [data] `frames`: the frames `error()` read before that.
+     *   An unhandled error, which the editor reports itself, has none.
+     */
     sendErrorData(error, data) {
       const where = data && typeof data.where === 'string' && /^[\w.:-]{1,40}$/.test(data.where) ? data.where : 'unhandled';
+      const reason = data && typeof data.reason === 'string' && data.reason !== FAILURE_CODES.UNCLASSIFIED ? data.reason : null;
+      const frames = data && Array.isArray(data.frames) ? data.frames : framesOf(error && error.stack, root);
       push('$exception', {
         ...cleanCommon(data),
         where,
         $exception_list: [{
-          type: typeOf(error), value: where,
+          type: typeOf(error), value: reason ? `${where} (${reason})` : where,
           mechanism: { handled: where !== 'unhandled', synthetic: false },
-          stacktrace: { type: 'raw', frames: framesOf(error && error.stack, root) },
+          stacktrace: { type: 'raw', frames },
         }],
       });
     },
@@ -171,7 +192,7 @@ function createTelemetry(vscode, { context, log, fetchImpl = globalThis.fetch, c
     ? createPostHogSender({ key: config.key, host: config.host, distinctId: env.machineId || 'unknown', root, log, fetchImpl, clock })
     : {
       sendEventData: (name, data) => log(`telemetry (not sent): ${name.slice(name.indexOf('/') + 1)} ${JSON.stringify(cleanProps(data))}`),
-      sendErrorData: (error, data) => log(`telemetry (not sent): error ${typeOf(error)} at ${(data && data.where) || 'unhandled'}`),
+      sendErrorData: (error, data) => log(`telemetry (not sent): error ${typeOf(error)} at ${(data && data.where) || 'unhandled'}${data && data.reason ? ` (${data.reason})` : ''}`),
     };
   let logger;
   try {
@@ -187,7 +208,11 @@ function createTelemetry(vscode, { context, log, fetchImpl = globalThis.fetch, c
     error(where, error, props) {
       try {
         const e = error instanceof Error ? error : new Error('non-error thrown');
-        logger.logError(e, { ...cleanProps(props), where });
+        // The editor replaces every path in the stack before the sender sees it, our own
+        // files' too, so our frames are read here. They name no other path (`framesOf`),
+        // which is what marking them trusted, so the editor leaves them alone, asserts.
+        const frames = vscode.TelemetryTrustedValue ? { frames: new vscode.TelemetryTrustedValue(framesOf(e.stack, root)) } : {};
+        logger.logError(e, { ...cleanProps(props), where, reason: failureCodeOf(e), ...frames });
       } catch { /* as above */ }
     },
     dispose() {

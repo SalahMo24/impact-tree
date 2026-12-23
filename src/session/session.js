@@ -7,6 +7,7 @@ const { classifyCallSiteUpdates } = require('../engine/call-sites');
 const { readLineOfOffset } = require('../engine/textpos');
 const { AnalysisCancelledError, isAnalysisCancelled, throwIfCancelled } = require('../engine/cancellation');
 const { realClock } = require('../engine/clock');
+const { FAILURE_CODES, failure } = require('../engine/reason-codes');
 const { NO_TELEMETRY } = require('../telemetry/telemetry');
 const { analysisFinishedProps } = require('../telemetry/telemetry-events');
 
@@ -722,7 +723,7 @@ function createSession(vscode, { log: logToChannel, review, checkpoint, indexing
     const repo = repoRoot();
     const cfg = vscode.workspace.getConfiguration('impactTree');
     const baseRemote = session.baseRemote();
-    if (baseRemote.name === null) throw new Error(`Cannot resolve the base branch: ${baseRemote.problem}`);
+    if (baseRemote.name === null) throw failure(FAILURE_CODES.BASE_REMOTE_UNRESOLVED, `Cannot resolve the base branch: ${baseRemote.problem}`);
     // An empty setting is the remote's default branch, named here: the name is part of the
     // review key, so a repository whose default is `main` keeps the key (and ticks) it had
     // when the setting defaulted to `main`.
