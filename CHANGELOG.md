@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.1 — 2026-12-23
+
+- **A pull request preview recovers from a lost connection to GitHub.** After sleep, or a VPN
+  or Wi-Fi change, a request could wait 30 seconds on a dead connection and fail the preview.
+  A read that gets no answer for 12 seconds is now sent once more on another connection.
+- **Error reports say where and why an analysis failed**: Impact Tree's own stack frames, which
+  the editor used to remove, and a reason code from a fixed list. They still never hold an
+  error message, or a path outside the extension; the README's telemetry section lists what is sent.
+
 ## 1.2.0 — 2026-12-22
 
 - **Cards, the review tab and connecting your agent are now experimental and off by default.**
