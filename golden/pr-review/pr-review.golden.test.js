@@ -1,19 +1,21 @@
 // @ts-check
 'use strict';
 // Runs the pull request review scenarios (scenarios.js, SPEC.md): the extension in a window
-// (golden/harness/window.js) against a scripted GitHub. Every row that acts gets a window of its
-// own; rows that only look share one per fixture.
+// (golden/harness/window.js) against a scripted GitHub. The rows of one
+// task (merging, commenting, ...) run one after another in one window, put back in order between two
+// rows. A row that fails, or leaves something that cannot be put back, ends the window, and the
+// next row opens a new one, so one failure does not hide the rows after it.
 
 const { describe, it, after } = require('node:test');
 const { openWindow, endHosts, pause } = require('../harness/window');
 const { expectMatch, expectNoSecrets, unordered } = require('../harness/expect');
 const { SECRETS } = require('../harness/system');
-const { scenarios: single, START } = require('./scenarios');
+const { scenarios: single, START, OPEN_CART } = require('./scenarios');
 const { sequences } = require('./sequences');
 
 const scenarios = [...sequences, ...single];
 
-/** Windows open at once: each is a process that parses TypeScript and runs git, so two leave a developer's machine usable. */
+/** Windows open at once. More finish hardly sooner on 6 cores and make the machine hard to use meanwhile. */
 const WINDOWS = 2;
 /** How long an outcome may take to show once everything is quiet, milliseconds. */
 const SETTLE = 1500;
@@ -88,37 +90,75 @@ async function outcome(where, w, then) {
   expectNoSecrets(where, await w.written(), SECRETS);
 }
 
+/** Whether a row changes the clone, which windows otherwise share. @param {import('./scenarios').Row} row */
+const writesClone = ({ from, when }) => /^checkout/.test(from) || when.some(([op]) => op === 'git' || op === 'edit');
+
 /** @param {import('./scenarios').Row} row */
-async function open({ given, from, id, name }) {
-  const w = Object.assign(await openWindow(given), { where: `${id} ${name}` });
-  try { for (const s of START[from]) await step(w, s); } catch (e) { await w.close(false); throw e; }
+async function open(row) {
+  const w = await openWindow({ ...row.given, ownClone: writesClone(row) });
+  try { for (const s of START[row.from]) await step(w, s); } catch (e) { await w.close(false); throw e; }
   return w;
 }
 
+/** The tasks a reviewer has, by the first letters of a row's ID. */
+const TASKS = { loading: ['TAB', 'NET'], reading: ['SHOW', 'CHK'], merging: ['MRG', 'MSQ'], finishing: ['SUB', 'DSQ'], commenting: ['CMT', 'THR', 'TSQ'], suggesting: ['SUG', 'SSQ', 'CAL'], viewing: ['VWD', 'VSQ'] };
+/**
+ * The task a row belongs to: rows that start from the same review of the same repository, in one window, one
+ * after another. A checkout costs a second, so all rows that need one are one task. Null: a window of its own,
+ * for rows about opening a review, and for a sign-in GitHub treats differently.
+ * @param {import('./scenarios').Row} row
+ */
+function taskOf(row) {
+  const { github = {}, repo, settings = {} } = row.given;
+  if (row.from === 'list' || github.scopes || row.then.window?.tabs) return null;
+  const checkout = /^checkout/.test(row.from), area = row.id.split('-')[0];
+  const task = checkout ? 'checking out' : Object.entries(TASKS).find(([, areas]) => areas.includes(area))?.[0];
+  return JSON.stringify([task, repo, settings, writesClone(row)]);
+}
+/** Whether the window has left the review it started with, which `tidy` does not undo. @param {import('./scenarios').Row} row */
+const leaves = (row) => row.when.some(([op, args]) => op === 'git' || (op === 'clickRow' && args === 'Review something else…'));
+/** Rows by task, the longest first: the last to finish is then a short one. @type {Array<import('./scenarios').Row[]>} */
+const tasks = (() => {
+  /** @type {Map<string, import('./scenarios').Row[]>} */
+  const by = new Map();
+  for (const row of scenarios) { const key = taskOf(row) ?? row.id; by.set(key, [...(by.get(key) || []), row]); }
+  return [...by.values()].map((rows) => [...rows.filter((r) => !leaves(r)), ...rows.filter(leaves)]).sort((a, b) => cost(b) - cost(a));
+})();
+/** @param {import('./scenarios').Row[]} rows */
+function cost(rows) { return rows.length + (/^checkout/.test(rows[0].from) ? 30 : 0); }
+
 describe('pull request review', { concurrency: WINDOWS }, () => {
-  // Rows that only look at one state share a window; the last of them closes it, so that its process opens the next.
-  const stateOf = (/** @type {any} */ row) => (row.when.length ? null : JSON.stringify([row.given, row.from]));
-  /** @type {Map<string, { left: number, window?: Promise<any> }>} */
-  const shared = new Map();
-  for (const key of scenarios.map(stateOf)) if (key) shared.set(key, { left: (shared.get(key)?.left ?? 0) + 1 });
-  after(endHosts);
-  // Rows of one state stand together, so that few windows are open at a time.
-  for (const row of [...scenarios.filter((r) => r.when.length), ...[...shared.keys()].flatMap((key) => scenarios.filter((r) => stateOf(r) === key))]) {
-    const where = `${row.id} ${row.name}`;
-    it(`${where} [${row.req}]`, async () => {
-      if (!row.when.length) {
-        const state = /** @type {{ left: number, window?: Promise<any> }} */ (shared.get(/** @type {string} */ (stateOf(row))));
-        state.window ??= open(row);
-        try { await outcome(where, await state.window, row.then); } finally { if (--state.left === 0) await state.window.then((w) => w.close(), () => {}); }
-        return;
+  /** Windows between two rows; empty at the end, unless only some rows were run. @type {Set<any>} */
+  const waiting = new Set();
+  after(async () => { for (const w of waiting) await w.close(); endHosts(); });
+  for (const rows of tasks) {
+    describe(rows.length > 1 ? `${JSON.parse(/** @type {string} */ (taskOf(rows[0])))[0]}, from ${rows[0].id}` : rows[0].id, { concurrency: 1 }, () => {
+      /** The window the last row left and whether that row used the tab. A row that failed leaves none, so the next still says its own truth. @type {{ w: any, used: boolean }|null} */
+      let left = null;
+      for (const row of rows) {
+        const where = `${row.id} ${row.name}`;
+        it(`${where} [${row.req}]`, async () => {
+          const from = left;
+          left = null;
+          waiting.delete(from?.w);
+          let w = null;
+          if (from) { if (await from.w.next(row.given.github, from.used)) w = from.w; else await from.w.close(); }
+          if (w && /diff$/i.test(row.from)) await step(w, OPEN_CART);
+          w ??= await open(row);
+          w.where = where;
+          let clean = false;
+          try {
+            for (const s of row.when) await step(w, s);
+            await outcome(where, w, row.then);
+            clean = true;
+          } finally {
+            if (clean && !leaves(row) && row !== rows[rows.length - 1]) {
+              left = { w, used: row.when.some(([op]) => ['click', 'choose', 'type', 'closeTab', 'palette'].includes(op)) };
+              waiting.add(w);
+            } else await w.close(clean);
+          }
+        });
       }
-      const w = await open(row);
-      let clean = false;
-      try {
-        for (const s of row.when) await step(w, s);
-        await outcome(where, w, row.then);
-        clean = true;
-      } finally { await w.close(clean); }
     });
   }
 });

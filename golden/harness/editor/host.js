@@ -13,6 +13,10 @@ const { typescriptServer } = require('./typescript');
 
 const { __editor: editor, Range, Uri } = vscode;
 const nativeFetch = globalThis.fetch;
+/** Requests sent and not answered. */
+let requests = 0;
+/** What Node itself has under way that ends with news for the extension: a git process, a file being read or written. */
+const working = () => process.getActiveResourcesInfo().some((r) => /^(ProcessWrap|FSReq)/.test(r));
 
 /**
  * Route only GitHub API requests to this window's server. The host is a dedicated child
@@ -25,9 +29,13 @@ function windowFetch(github) {
     const url = new URL(input instanceof Request ? input.url : input);
     if (url.origin !== 'https://api.github.com') throw new Error('Unexpected network request in golden window');
     const local = github + url.pathname + url.search;
-    return nativeFetch(input instanceof Request ? new Request(local, input) : local, { ...init, redirect: 'error' });
+    requests++;
+    try { return await nativeFetch(input instanceof Request ? new Request(local, input) : local, { ...init, redirect: 'error' }); } finally { requests--; }
   };
 }
+
+/** The comment boxes the person opened, as against those the extension did. @type {any[]} */
+let boxes = [];
 
 /** Why an action is not possible now; the driver tries again until it is, or its time is up. */
 class NotYet extends Error {}
@@ -120,6 +128,7 @@ const pressed = (/** @type {string|null} */ problem) => { if (problem) notYet(pr
 const ops = {
   async start({ github, impl, root, storage, settings, signedIn, scopes, token }) {
     editor.reset();
+    boxes = [];
     globalThis.fetch = windowFetch(github);
     process.chdir(root);
     const manifest = JSON.parse(fs.readFileSync(path.join(impl, 'package.json'), 'utf8'));
@@ -140,8 +149,48 @@ const ops = {
     editor.stop = async () => { await extension.deactivate?.(); for (const s of context.subscriptions.reverse()) await s.dispose(); };
   },
   async stop() { await editor.stop(); process.chdir(__dirname); await new Promise((r) => { setImmediate(() => setImmediate(r)); }); if (editor.problems.length) throw new Error(editor.problems.join('\n')); },
-  /** Settled when nothing the person started is still running. */
-  async ping() { await new Promise((r) => { setImmediate(() => setImmediate(r)); }); return { busy: editor.waiting.length ? 0 : editor.busy, problems: editor.problems }; },
+  /** Puts the window back as a person would before other work: closes comment boxes, reverts and closes the files, empties the summary, takes the ticks away. */
+  async tidy() {
+    editor.answers.length = 0;
+    // The editor drops an unsent box of the person's own when it is closed.
+    for (const t of boxes.splice(0)) if (!t.comments.length && controller().threads.includes(t)) t.dispose();
+    for (const d of editor.documents.splice(0)) {
+      if (d.isDirty) { d.text = fs.readFileSync(d.uri.fsPath, 'utf8'); d.version++; d.isDirty = false; editor.events.change.fire({ document: d }); }
+      d.isClosed = true;
+      editor.events.close.fire(d);
+    }
+    editor.active = undefined;
+    editor.events.active.fire(undefined);
+    if (editor.panels[0]?.page?.read().boxes.some(Boolean)) page().type('');
+    const ticked = (await rows()).filter((r) => r.item.checkboxState);
+    if (ticked.length) viewNow().ticks.fire({ items: ticked.map((r) => [r.row, 0]) });
+  },
+  /** What `tidy` could not put back: the next scenario must not start with it. `viewed`: GitHub's own marks tick files, so ticks are no leftovers. */
+  async leftovers({ viewed } = { viewed: false }) {
+    const all = await rows();
+    return [
+      ...(controller().threads.some((/** @type {any} */ t) => !t.comments.length || t.comments.some((/** @type {any} */ c) => c.mode === 0)) ? ['an open comment box'] : []),
+      ...(editor.panels.length !== 1 ? ['no tab'] : page().read().boxes.some(Boolean) ? ['a summary'] : /Could not load/.test(page().read().text) ? ['a sign-in GitHub rejected'] : []),
+      ...(!viewed && all.some((r) => r.item.checkboxState) ? ['a tick'] : []),
+      ...(all.some((r) => /not synced|👁 …/.test(r.desc)) ? ['a mark on its way'] : []),
+    ];
+  },
+  /** Moves the window to another scripted GitHub that holds the same commits, and forgets what was said. */
+  next({ github }) {
+    globalThis.fetch = windowFetch(github);
+    for (const list of [editor.messages, editor.browser]) list.length = 0;
+    editor.box = undefined;
+    editor.panels[0].active = false;
+  },
+  /** What is under way: nothing only when nothing was twice, with every timer that was due run between; waits up to 50 ms for that. `held`: requests GitHub holds. */
+  async ping({ held } = { held: 0 }) {
+    const busy = () => (editor.waiting.length || held ? 0 : editor.busy);
+    for (let calm = 0, until = Date.now() + 50; calm < 2 && !editor.problems.length && Date.now() < until;) {
+      await new Promise((r) => { setTimeout(() => setImmediate(r), calm ? 0 : 1); });
+      calm = busy() || working() || requests > held ? 0 : calm + 1;
+    }
+    return { busy: busy(), requests, working: working(), problems: editor.problems };
+  },
   /** The words of the buttons the person will press in the prompts to come; closes the prompts held open by `think`. */
   answers(/** @type {string[]} */ list) { editor.answers.push(...list); editor.slow = false; editor.waiting.splice(0).forEach((/** @type {() => void} */ go) => go()); },
   /** Leaves the prompts to come open until `answers`. */
@@ -193,7 +242,7 @@ const ops = {
     if (!c.commentingRangeProvider) notYet('comments cannot be started');
     const ranges = await c.commentingRangeProvider.provideCommentingRanges(d, { isCancellationRequested: false });
     if (!(ranges || []).some((/** @type {any} */ r) => r.start.line <= from - 1 && from - 1 <= r.end.line)) notYet(`line ${from} of ${file} takes no comment`);
-    c.createCommentThread(d.uri, new Range(from - 1, 0, to - 1, 0), []);
+    boxes.push(c.createCommentThread(d.uri, new Range(from - 1, 0, to - 1, 0), []));
   },
   /** Writes in the box of the thread holding `thread` ('' for a new one) and presses a button. The box keeps its text when the command fails. */
   send({ thread, text, title }) {

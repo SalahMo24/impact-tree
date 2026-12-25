@@ -68,7 +68,17 @@ function repoFor(spec, opts = {}) {
     build(dir, spec);
     return dir;
   }
-  const hash = crypto.createHash('sha256').update(JSON.stringify([spec, process.version, TYPESCRIPT_PACKAGE])).digest('hex').slice(0, 12);
+  return onceFor([spec, TYPESCRIPT_PACKAGE], (dir) => build(dir, spec));
+}
+
+/**
+ * A folder built once per content and kept for later runs, read-only from then on.
+ * @param {any} content everything the result depends on
+ * @param {(dir: string) => void} make fills `dir`, which it creates
+ * @returns {string} absolute path of the folder
+ */
+function onceFor(content, make) {
+  const hash = crypto.createHash('sha256').update(JSON.stringify([content, process.version])).digest('hex').slice(0, 12);
   const cached = built.get(hash);
   if (cached) return cached;
   const home = path.join(fs.realpathSync(os.tmpdir()), 'impact-tree-golden', hash);
@@ -77,7 +87,7 @@ function repoFor(spec, opts = {}) {
     // Built beside the final name, then renamed: a half-built repository is never reused.
     const tmp = `${home}.${process.pid}`;
     fs.rmSync(tmp, { recursive: true, force: true });
-    build(path.join(tmp, 'repo'), spec);
+    make(path.join(tmp, 'repo'));
     fs.writeFileSync(path.join(tmp, '.ready'), '');
     try { fs.renameSync(tmp, home); } catch (e) {
       if (!fs.existsSync(ready)) throw e;
@@ -89,4 +99,4 @@ function repoFor(spec, opts = {}) {
   return dir;
 }
 
-module.exports = { repoFor };
+module.exports = { repoFor, onceFor };

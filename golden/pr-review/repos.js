@@ -40,16 +40,16 @@ const DOCS = { base: { 'docs/a.md': lines('a') }, change: { 'docs/a.md': lines('
 /** 202 changed files in one folder. */
 const MANY = { base: { 'README.md': lines('# Shop') }, change: Object.fromEntries(Array.from({ length: 202 }, (_, i) => [`many/f${String(i).padStart(3, '0')}.md`, lines('x')])) };
 
-/** Lines that move down by one: `b` was line 2 and is line 3, `z` was line 3 and is changed. */
-const MOVED = { base: { 'm.md': lines('a', 'b', 'z') }, change: { 'm.md': lines('new', 'a', 'b', 'y') } };
-
-/** Text whose lines hold a code fence. */
-const FENCE = { base: { 'a.md': lines('a') }, change: { 'a.md': lines('```js') } };
-
-/** A file with Windows line breaks, whose suggestion must keep them. */
-const CRLF = { base: { 'src/w.ts': 'const a = 1;\r\nconst b = 1;\r\n' }, change: { 'src/w.ts': 'const a = 1;\r\nconst b = 2;\r\n' } };
+/**
+ * Odd texts. `m.md`: lines that move down by one (`b` was line 2 and is line 3; `z` was line 3 and is
+ * changed). `a.md`: a line that is itself a code fence. `src/w.ts`: Windows line breaks.
+ */
+const ODD = {
+  base: { 'm.md': lines('a', 'b', 'z'), 'a.md': lines('a'), 'src/w.ts': 'const a = 1;\r\nconst b = 1;\r\n' },
+  change: { 'm.md': lines('new', 'a', 'b', 'y'), 'a.md': lines('```js'), 'src/w.ts': 'const a = 1;\r\nconst b = 2;\r\n' },
+};
 
 /** Texts the scenarios compare with. */
 const HEAD = { cart: SHOP.change['src/cart.ts'] };
 
-module.exports = { HEAD, SHOP, DOCS, MANY, CRLF, FENCE, MOVED };
+module.exports = { HEAD, SHOP, DOCS, MANY, ODD };

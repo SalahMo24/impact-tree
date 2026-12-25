@@ -14,7 +14,7 @@
 //        saysNothing  no error, warning or question was shown
 
 const { unordered, matches, someItem, ABSENT } = require('../harness/expect');
-const { SHOP, DOCS, MANY, CRLF, FENCE, MOVED, HEAD } = require('./repos');
+const { SHOP, DOCS, MANY, ODD, HEAD } = require('./repos');
 
 /** @typedef {{ id: string, req: string, name: string, given: Parameters<import('../harness/window').openWindow>[0], from: keyof typeof START, when: Array<[string, any?]>, then: Record<string, any> }} Row */
 
@@ -22,12 +22,14 @@ const { SHOP, DOCS, MANY, CRLF, FENCE, MOVED, HEAD } = require('./repos');
 const PREVIEW = [['answers', ['Preview impact']], ['clickRow', '#7']];
 /** @type {Array<[string, any?]>} */
 const CHECKOUT = [['answers', ['Check out and analyse', 'Check out']], ['clickRow', '#7']];
+/** @type {[string, any?]} */
+const OPEN_CART = ['clickRow', 'cart.ts'];
 const START = {
   list: /** @type {Array<[string, any?]>} */ ([]),
   preview: PREVIEW,
-  diff: [...PREVIEW, /** @type {[string, any?]} */ (['clickRow', 'cart.ts'])],
+  diff: [...PREVIEW, OPEN_CART],
   checkout: CHECKOUT,
-  checkoutDiff: [...CHECKOUT, /** @type {[string, any?]} */ (['clickRow', 'cart.ts'])],
+  checkoutDiff: [...CHECKOUT, OPEN_CART],
 };
 
 const CART = 'src/cart.ts';
@@ -125,7 +127,7 @@ for (const [i, state] of ['ERROR', 'FAILURE', 'EXPECTED'].entries()) {
   row(`CHK-2${i}`, 'R-CHK-2', `a commit status ${state} did not pass`, shop({ checks: [check('odd', state, { status: true })] }), 'preview', [], { page: { shows: [state === 'EXPECTED' ? 'odd Pending' : 'odd Failed'] } });
 }
 row('CHK-05', 'R-CHK-3', 'a failing check on a later page is found', shop({ checks: [...Array.from({ length: 150 }, (_, i) => check(`c${i}`)), check('last', 'FAILURE')] }), 'preview', [], { page: { shows: ['1 failing, 0 pending, 150 passed', 'last Failed'], hides: ['Only the first'] } });
-row('CHK-20', 'R-CHK-3', 'three full pages of checks are all of them', shop({ checks: Array.from({ length: 300 }, (_, i) => check(`c${i}`)) }), 'preview', [], { page: { shows: ['All 300 checks passed'], hides: ['Only the first'] } });
+row('CHK-23', 'R-CHK-3', 'three full pages of checks are all of them', shop({ checks: Array.from({ length: 300 }, (_, i) => check(`c${i}`)) }), 'preview', [], { page: { shows: ['All 300 checks passed'], hides: ['Only the first'] } });
 row('CHK-06', 'R-CHK-3', 'more checks than are read never reads as all passed', shop({ checks: Array.from({ length: 301 }, (_, i) => check(`c${i}`)) }), 'preview', [], { page: { shows: ['? None of the 300 loaded checks is failing or pending', 'Only the first 300 of 301 checks were loaded.'], hides: ['All 300'] } });
 row('CHK-07', 'R-CHK-4', 'Details opens the check in the browser', shop({ checks: [check('lint', 'FAILURE', { url: 'https://ci.example/run/1' })] }), 'preview', [['click', 'Details']], { window: { browser: ['https://ci.example/run/1'] } });
 row('CHK-08', 'R-CHK-4', 'a check whose link is not https has none', shop({ checks: [check('lint', 'FAILURE', { url: 'http://ci.example/run/1' })] }), 'preview', [], { page: { shows: ['lint Failed'], links: { Details: ABSENT } } });
@@ -217,7 +219,7 @@ row('CMT-11', 'R-CMT-2', 'Comment now posts it at once', shop(), 'diff', [box(3)
 row('CMT-13', 'R-CMT-2', 'several lines', shop(), 'diff', [box(2, 4), send('Comment now', 'All this')], { github: { threads: [{ startLine: 2, line: 4 }] }, threads: [{ lines: '2-4' }] });
 row('CMT-14', 'R-CMT-2', 'the base side', shop(), 'diff', [box(3, 3, { side: 'LEFT' }), send('Comment now', 'It was fine')], { github: { threads: [{ path: CART, side: 'LEFT', line: 3 }] }, threads: [{ side: 'LEFT', lines: '3' }] });
 row('CMT-26', 'R-CMT-2', 'several lines of the base side stay on it', shop(), 'diff', [box(2, 4, { side: 'LEFT' }), send('Comment now', 'It was fine')], { github: { threads: [{ side: 'LEFT', startSide: 'LEFT', startLine: 2, line: 4 }] }, threads: [{ side: 'LEFT', lines: '2-4' }] });
-row('CMT-27', 'R-CMT-2', 'several lines joining a pending review', shop({ threads: pendingOn3('First') }), 'diff', [box(24, 26), send('Add review comment', 'These')], { github: { pending: { comments: 2 }, threads: [{}, { side: 'RIGHT', startSide: 'RIGHT', startLine: 24, line: 26 }] } });
+row('CMT-27', 'R-CMT-2', 'several lines joining a pending review', shop({ threads: pendingOn3('First') }), 'diff', [box(24, 26), ['then', { at: 'the box only joins the review', threads: someItem({ lines: '24-26', comments: [], reply: ['Add review comment'] }) }], send('Add review comment', 'These')], { github: { pending: { comments: 2 }, threads: [{}, { side: 'RIGHT', startSide: 'RIGHT', startLine: 24, line: 26 }] } });
 row('CMT-15', 'R-CMT-3', 'lines of two hunks are refused before GitHub is asked', shop(), 'diff', [box(5, 24), send('Comment now', 'Both')], { github: { writes: 0 }, box: 'Both', window: said(/^error: .*lines 5–24 of src\/cart\.ts are not all in one hunk.*Your text is still in the comment box\./) });
 row('CMT-16', 'R-CMT-3', 'an empty comment is not sent', shop(), 'diff', [box(3), send('Comment now', '  ')], { github: { writes: 0 }, window: said('warning: Impact Tree: write the comment first.') });
 for (const [id, title] of [['CMT-17', 'Start review'], ['CMT-18', 'Comment now']]) {
@@ -228,7 +230,6 @@ row('CMT-19', 'R-CMT-4', 'a comment that cannot be published is taken back whole
 row('CMT-20', 'R-CMT-4', 'a review started elsewhere since is not mixed up', shop(), 'diff', [['github', { thread: pendingOn3('From the web')[0] }], box(3), send('Start review', 'Why?')], { github: { pending: { comments: 1 }, threads: [{ comments: ['rev (pending): From the web'] }] }, box: 'Why?', window: said(/one pending review/) });
 row('CMT-21', 'R-CMT-1', 'a checkout with unsaved edits takes no comment', shop(), 'checkoutDiff', [['edit', { path: CART, text: 'x\n' }]], { [`commentable ${CART}`]: [] });
 row('CMT-22', 'R-CMT-2', 'a comment from a checkout lands on the head', shop(), 'checkoutDiff', [box(3), send('Start review', 'Why?')], { github: { pending: { commit: '{head}', comments: 1 }, threads: [{ path: CART, side: 'RIGHT', line: 3 }] } });
-row('CMT-23', 'R-CMT-1', 'a checkout moved off the head takes no comment', shop(), 'checkoutDiff', [['git', ['checkout', '-q', '--detach', 'HEAD~1']]], { [`commentable ${CART}`]: [] });
 
 row('CMT-24', 'R-CMT-3', 'a comment on a checkout edited since the box opened is not sent', shop(), 'checkoutDiff', [box(3), ['edit', { path: CART, text: 'x\n' }], send('Comment now', 'Why?')], { github: { writes: 0 }, box: 'Why?', window: said(/^error: .*unsaved changes/) });
 row('CMT-25', 'R-CMT-4', 'a comment that was posted is not offered again when the reload fails', shop({ threads: [WHY] }), 'diff', [fault('reviewThreads', 'refuse: scripted trouble'), send('Reply', 'Marketing', 'Why')], { github: { writes: 1, threads: [{ comments: ['bob: Why 0.9?', 'rev: Marketing'] }] }, box: '', page: { shows: ['scripted trouble'] } });
@@ -262,23 +263,23 @@ row('SUG-03', 'R-SUG-1', 'Cancel drops the draft', shop(), 'diff', [['select', {
 row('SUG-04', 'R-SUG-1', 'lines outside the diff cannot be suggested on', shop(), 'diff', [['select', { path: CART, from: 14, to: 14 }], ['editorAction', 'Suggest change']], { threads: [], window: said(/^warning: .*line 14 of src\/cart\.ts is not in one hunk/) });
 row('SUG-05', 'R-SUG-1', 'the base side cannot be suggested on', shop(), 'diff', [['select', { path: CART, side: 'LEFT', from: 3, to: 3 }]], { editorActions: [] });
 row('SUG-06', 'R-SUG-1', 'a comment box turns into a suggestion on its lines', shop(), 'diff', [box(3), onThread('', 'Suggest change')], { github: { writes: 0 }, threads: [{ lines: '3', comments: [{ body: suggestion(TOTAL), editing: true }] }] });
-row('SUG-07', 'R-SUG-1', 'with a review pending a suggestion joins it', shop({ threads: pendingOn3('First') }), 'diff', [['select', { path: CART, from: 26, to: 26 }], ['editorAction', 'Suggest change'], onComment('```suggestion', 'Add review comment', suggestion('x'))], { github: { pending: { comments: 2 }, reviews: [], threads: [{}, { line: 26, comments: [`rev (pending): ${suggestion('x')}`] }] } });
-row('SUG-08', 'R-SUG-1', 'a line that is itself a fence stays inside the suggestion', { repo: FENCE }, 'preview', [['clickRow', 'a.md'], ['select', { path: 'a.md', from: 1, to: 1 }], ['editorAction', 'Suggest change']], { threads: [{ comments: [{ body: '````suggestion\n```js\n````' }] }] });
+row('SUG-07', 'R-SUG-1', 'with a review pending a suggestion joins it', shop({ threads: pendingOn3('First') }), 'diff', [['select', { path: CART, from: 26, to: 26 }], ['editorAction', 'Suggest change'], ['then', { at: 'the draft joins it or is dropped', threads: someItem({ comments: [{ editing: true, actions: unordered(['Add review comment', 'Cancel']) }] }) }], onComment('```suggestion', 'Add review comment', suggestion('x'))], { github: { pending: { comments: 2 }, reviews: [], threads: [{}, { line: 26, comments: [`rev (pending): ${suggestion('x')}`] }] } });
+row('SUG-08', 'R-SUG-1', 'a line that is itself a fence stays inside the suggestion', { repo: ODD }, 'preview', [['clickRow', 'a.md'], ['select', { path: 'a.md', from: 1, to: 1 }], ['editorAction', 'Suggest change']], { threads: [{ comments: [{ body: '````suggestion\n```js\n````' }] }] });
 const suggested = (/** @type {string} */ body, more = {}, comment = {}) => shop({ threads: [thread(body, { ...more, comments: [{ by: 'bob', body, ...comment }] })] });
 const apply = onComment('```sug', 'Apply suggestion');
 const cartWith = (/** @type {number} */ from, /** @type {number} */ to, /** @type {string[]} */ ...lines) => { const l = HEAD.cart.split('\n'); l.splice(from - 1, to - from + 1, ...lines); return l.join('\n'); };
 row('SUG-10', 'R-SUG-2', 'Apply replaces the line in the checkout, unsaved', suggested(suggestion('  return 1;')), 'checkoutDiff', [apply], { [`document ${CART}`]: { text: cartWith(3, 3, '  return 1;'), unsaved: true }, [`onDisk ${CART}`]: HEAD.cart, window: { ...said('info: Impact Tree: Suggestion applied to src/cart.ts line 3; save to keep it.'), editor: { path: CART, line: 3 } }, github: { writes: 0 } });
 row('SUG-11', 'R-SUG-2', 'several lines by more', suggested(suggestion('a\nb\nc'), { startLine: 2 }), 'checkoutDiff', [apply], { [`document ${CART}`]: { text: cartWith(2, 3, 'a', 'b', 'c') } });
 row('SUG-12', 'R-SUG-2', 'an empty suggestion deletes the lines', suggested(EMPTY_SUGGESTION), 'checkoutDiff', [apply], { [`document ${CART}`]: { text: cartWith(3, 3) } });
-row('SUG-13', 'R-SUG-2', 'the file keeps its Windows line breaks', { repo: CRLF, github: { threads: [{ path: 'src/w.ts', line: 2, comments: [{ by: 'bob', body: suggestion('x\ny') }] }] } }, 'checkout', [['clickRow', 'w.ts'], apply], { 'document src/w.ts': { text: 'const a = 1;\r\nx\r\ny\r\n' } });
+row('SUG-13', 'R-SUG-2', 'the file keeps its Windows line breaks', { repo: ODD, github: { threads: [{ path: 'src/w.ts', line: 2, comments: [{ by: 'bob', body: suggestion('x\ny') }] }] } }, 'checkout', [['clickRow', 'w.ts'], apply], { 'document src/w.ts': { text: 'const a = 1;\r\nx\r\ny\r\n' } });
 const notApplied = (/** @type {string} */ id, /** @type {string} */ name, /** @type {any} */ given, /** @type {any} */ from, /** @type {any[]} */ steps, /** @type {RegExp} */ why, text = HEAD.cart) => row(id, 'R-SUG-3', name, given, from, [...steps, apply], { [`document ${CART}`]: { text }, window: said(why) });
 notApplied('SUG-20', 'a preview has no files to change', suggested(suggestion('x')), 'diff', [], /Check out the pull request to apply a suggestion/);
 notApplied('SUG-21', 'two suggestions in one comment', suggested(`${suggestion('x')}\n${suggestion('y')}`), 'checkoutDiff', [], /has 2 suggestions; apply them on GitHub/);
 notApplied('SUG-22', 'one\'s own edit of the line is never overwritten', suggested(suggestion('x')), 'checkoutDiff', [['edit', { path: CART, text: cartWith(3, 3, '  mine') }]], /Line 3 of src\/cart\.ts changed since the suggestion was written/, cartWith(3, 3, '  mine'));
 notApplied('SUG-23', 'the line changed in a later commit', suggested(suggestion('x'), {}, { on: 'base' }), 'checkoutDiff', [], /Line 3 of src\/cart\.ts changed since the suggestion was written/);
-row('SUG-24', 'R-SUG-3', 'a checkout moved to another commit shows no suggestion to apply', suggested(suggestion('x')), 'checkoutDiff', [['git', ['checkout', '-q', '--detach', 'HEAD~1']], ['click', 'Refresh']], { threads: [] });
+row('SUG-24', 'R-SUG-3', 'a checkout moved to another commit shows no suggestion to apply', suggested(suggestion('x')), 'checkoutDiff', [['git', ['checkout', '-q', '--detach', 'HEAD~1']], ['then', { at: 'CMT-23 it takes no comment', [`commentable ${CART}`]: [] }], ['click', 'Refresh']], { threads: [] });
 row('SUG-25', 'R-SUG-2', 'an edit elsewhere in the file is kept', suggested(suggestion('  return 1;')), 'checkoutDiff', [['edit', { path: CART, text: cartWith(26, 26, '  mine') }], apply], { [`document ${CART}`]: { text: cartWith(26, 26, '  mine').replace(TOTAL, '  return 1;') } });
-const moved = (/** @type {number} */ line, /** @type {number} */ originalLine, body = suggestion('B')) => ({ repo: MOVED, github: { threads: [{ path: 'm.md', line, originalLine, comments: [{ by: 'bob', body, on: 'base' }] }] } });
+const moved = (/** @type {number} */ line, /** @type {number} */ originalLine, body = suggestion('B')) => ({ repo: ODD, github: { threads: [{ path: 'm.md', line, originalLine, comments: [{ by: 'bob', body, on: 'base' }] }] } });
 row('SUG-27', 'R-SUG-2', 'a suggestion whose line only moved is applied where it is now', moved(3, 2), 'checkout', [['clickRow', 'm.md'], apply], { 'document m.md': { text: 'new\na\nB\ny\n', unsaved: true } });
 row('SUG-28', 'R-SUG-3', 'one whose line moved and changed is not', moved(4, 3), 'checkout', [['clickRow', 'm.md'], apply], { 'document m.md': { text: 'new\na\nb\ny\n' }, window: said(/Line 4 of m\.md changed since the suggestion was written/) });
 row('SUG-29', 'R-SUG-3', 'a suggestion on the base side is not applied', suggested(suggestion('x'), { side: 'LEFT' }), 'checkoutDiff', [apply], { [`document ${CART}`]: { text: HEAD.cart }, window: said(/no longer in the diff/) });
@@ -288,8 +289,7 @@ row('SUG-26', 'R-SUG-3', 'it is offered only on a comment that has one', shop({ 
 // ---- commenting on a caller ------------------------------------------------------------------
 row('CAL-01', 'R-CAL-1', 'a call the diff does not show is commented on the change, naming the caller', shop(), 'checkout', [['rowAction', { row: 'checkout', title: 'Comment on this call' }], send('Comment now', 'This breaks')], {
   github: { threads: [{ path: CART, line: 2, comments: [`rev: This breaks\n\n---\n**Caller outside this PR's diff:** \`checkout\` in \`src/checkout.ts\`, line 3: not changed by this PR.\nhttps://github.com/acme/shop/blob/{head}/src/checkout.ts#L3`] }] } });
-row('CAL-02', 'R-CAL-1', 'the caller can be left out', shop(), 'checkout', [['rowAction', { row: 'checkout', title: 'Comment on this call' }], onThread('', 'Remove caller context'), send('Comment now', 'This breaks')], { github: { threads: [{ path: CART, line: 2, comments: ['rev: This breaks'] }] } });
-row('CAL-03', 'R-CAL-1', 'the draft says whom it is about', shop(), 'checkout', [['rowAction', { row: 'checkout', title: 'Comment on this call' }]], { threads: [{ path: CART, label: matches(/^About caller checkout \(src\/checkout\.ts:3\)/), actions: someItem('Remove caller context') }], github: { writes: 0 } });
+row('CAL-02', 'R-CAL-1', 'the caller can be left out', shop(), 'checkout', [['rowAction', { row: 'checkout', title: 'Comment on this call' }], ['then', { at: 'CAL-03 the draft says whom it is about', threads: [{ path: CART, label: matches(/^About caller checkout \(src\/checkout\.ts:3\)/), actions: someItem('Remove caller context') }], github: { writes: 0 } }], onThread('', 'Remove caller context'), send('Comment now', 'This breaks')], { github: { threads: [{ path: CART, line: 2, comments: ['rev: This breaks'] }] } });
 row('CAL-04', 'R-CAL-1', 'a call the diff shows is commented on its own line, with nothing added', shop(), 'checkout', [['rowAction', { row: 'price > total', title: 'Comment on this call' }], send('Comment now', 'This rounds twice')], { github: { threads: [{ path: CART, line: 3, comments: ['rev: This rounds twice'] }] } });
 
 // ---- Viewed on GitHub ------------------------------------------------------------------------
@@ -302,4 +302,4 @@ row('VWD-12', 'R-VWD-4', 'ticks made before the review loaded stay; loading it w
 row('VWD-14', 'R-VWD-2', 'files after the first hundred are read too', { repo: MANY, github: { viewed: { 'many/f150.md': 'VIEWED' } } }, 'preview', [], { tree: { 'f150.md': matches(/^\[x\]/), 'f149.md': matches(/^\[ \]/) } });
 row('VWD-13', 'R-VWD-5', 'of 202 files ticked at once, one in flight and 200 waiting are kept, the last says it was not sent', { repo: MANY }, 'preview', [fault('markFileAsViewed', 'hold'), ['tickAll', { under: 'many', on: true }]], { tree: { 'f200.md': matches(/👁 …/), 'f201.md': matches(/^\[x\].*not synced/) } });
 
-module.exports = { scenarios, START, CART, WHY, shop, docs, pr, thread, pendingOn3, check, box, send, onThread, onComment, fault, tick, said, review, suggestion, apply, cartWith };
+module.exports = { scenarios, START, OPEN_CART, CART, WHY, shop, docs, pr, thread, pendingOn3, check, box, send, onThread, onComment, fault, tick, said, review, suggestion, apply, cartWith };
