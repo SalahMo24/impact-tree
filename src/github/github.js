@@ -153,6 +153,21 @@ function checkTeam(t, endpoint) {
 }
 
 /**
+ * Where the GitHub API is. `IMPACT_TREE_GITHUB_API` names another place for the golden tests'
+ * scripted server (golden/harness). Every request carries the user's token, so only a plain
+ * loopback address is accepted, and it is read from the environment, never from a setting a
+ * repository can carry. Anything else is an error: tests that meant the scripted server must
+ * not reach GitHub.
+ * @param {string|undefined} override
+ * @returns {string} No trailing slash.
+ */
+function apiBaseOf(override) {
+  if (!override) return 'https://api.github.com';
+  if (!/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(override)) throw new Error('IMPACT_TREE_GITHUB_API must be http://127.0.0.1:<port>');
+  return override;
+}
+
+/**
  * @param {{ authentication: { getSession: (providerId: string, scopes: string[],
  *   options: { silent: true } | { createIfNone: true }) => PromiseLike<AuthSession | undefined> } }} vscode
  *   The editor API; only `authentication.getSession` is used.
@@ -169,6 +184,7 @@ function createGitHub(vscode, { log = () => {}, fetch: fetchImpl, limits: overri
   /** @type {AuthSession | null | undefined} */
   let session = null;
   const limits = { ...DEFAULT_LIMITS, ...overrides };
+  const apiBase = apiBaseOf(process.env.IMPACT_TREE_GITHUB_API);
 
   /**
    * silent:true asks "is there already a session?" without ever showing a modal, so the
@@ -248,7 +264,7 @@ function createGitHub(vscode, { log = () => {}, fetch: fetchImpl, limits: overri
    */
   async function api(pathname, { signal, method, body } = {}) {
     const res = await send({
-      url: `https://api.github.com${pathname}`, endpoint: pathname,
+      url: `${apiBase}${pathname}`, endpoint: pathname,
       accept: 'application/vnd.github+json', maxBytes: limits.maxJsonBytes, signal,
       method, body,
     });
@@ -465,7 +481,7 @@ function createGitHub(vscode, { log = () => {}, fetch: fetchImpl, limits: overri
   async function fileAtRef({ owner, repo }, filePath, ref, { signal } = {}) {
     const encodedPath = filePath.split('/').map(encodeURIComponent).join('/');
     const res = await send({
-      url: `https://api.github.com/repos/${owner}/${repo}/contents/${encodedPath}?ref=${encodeURIComponent(ref)}`,
+      url: `${apiBase}/repos/${owner}/${repo}/contents/${encodedPath}?ref=${encodeURIComponent(ref)}`,
       endpoint: `/repos/${owner}/${repo}/contents/${filePath}`,
       accept: 'application/vnd.github.raw+json', maxBytes: limits.maxFileBytes, signal,
       passStatuses: [404],
