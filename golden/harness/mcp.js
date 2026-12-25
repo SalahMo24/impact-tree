@@ -6,7 +6,7 @@
 
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
-const { CLI, childEnv, privateTmp } = require('./system');
+const { COMMAND, childEnv, privateTmp } = require('./system');
 
 /** Longest wait for one answer. Unit: ms. Covers the first call's analysis of a small repository. Exhaustion: the request rejects. */
 const ANSWER_TIMEOUT_MS = 30000;
@@ -43,7 +43,7 @@ process.on('exit', () => { for (const c of live) c.kill('SIGKILL'); });
  */
 function startMcp(args, opts = {}) {
   const tmp = privateTmp();
-  const child = spawn(process.execPath, [CLI, 'mcp', ...args], { cwd: opts.cwd || tmp, env: childEnv(tmp, opts.env), stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn(COMMAND.file, [...COMMAND.args, 'mcp', ...args], { cwd: opts.cwd || tmp, env: childEnv(tmp, opts.env), stdio: ['pipe', 'pipe', 'pipe'] });
   live.add(child);
   let out = '';
   let buf = '';
@@ -108,7 +108,7 @@ function startMcp(args, opts = {}) {
 }
 
 /**
- * Runs `node src/cli.js mcp <args>` to completion with closed input (for --help and refused arguments).
+ * Runs `impact-tree mcp <args>` to completion with closed input (for --help and refused arguments).
  * @param {string[]} args
  * @returns {Promise<Exit & { output: string }>}
  */

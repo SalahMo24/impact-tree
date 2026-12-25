@@ -1,8 +1,8 @@
 // @ts-check
 'use strict';
 // Runs the MCP golden scenarios (scenarios.js, SPEC.md). Every row goes through the public entry
-// point only: `node src/cli.js mcp` as a process. One process per session serves the rows that
-// share it; rows that end their process get one of their own.
+// point only: `impact-tree mcp` as a process (golden/harness/system.js names the program). One
+// process per session serves the rows that share it; rows that end their process get one of their own.
 
 const test = require('node:test');
 const path = require('node:path');
