@@ -104,7 +104,7 @@ golden/
 | G1 pilot | MCP on the TypeScript fixture: every tool's outcomes, paging and stated limits (rule 9), the closed reason enum at the engine source (G-D4) | strength gate passes; replaced old files deleted; run time recorded |
 | G2 | Go, Python, Java, C# through MCP (`callers_of`, `impact_paths`, `find_references` per language) | gate (5–8 bugs) passes; language-analysis files replaced are deleted |
 | G3 | thin CLI area, after the CLI contract decision (G-D5) | same |
-| G4 | extension: commands, views, webview text and messages, GitHub (scripted server), PR preview, telemetry; plus 5–10 real-editor rows via `drive.js` run on a schedule as a fidelity check of the host fake | same; any view-model tests too costly to replace stay as a frozen, ratcheted residue |
+| G4 (started: pull request review, 2026-12-25, `golden/pr-review/`) | extension: commands, views, webview text and messages, GitHub (scripted server), PR preview, telemetry; plus 5–10 real-editor rows via `drive.js` run on a schedule as a fidelity check of the host fake | same; any view-model tests too costly to replace stay as a frozen, ratcheted residue |
 | end | CI runs `golden` plus whatever frozen residue G4 leaves | lint rule final |
 
 ## Decisions for you

@@ -35,6 +35,9 @@ function systemCommand() {
   return { file, args: [] };
 }
 
+/** The checkout whose extension the window scenarios load (golden/harness/window.js). */
+const IMPL = path.resolve(process.env.IMPACT_TREE_IMPL || ROOT);
+
 /** The system under test, read once. */
 const COMMAND = Object.freeze(systemCommand());
 
@@ -48,7 +51,7 @@ const SECRETS = Object.freeze({
 });
 
 /** Variables of the developer's shell that would change what the system does; never passed on. */
-const DROPPED = ['IMPACT_TREE_CMD', 'IMPACT_TREE_IMPL', 'WORKSPACE_FOLDER_PATHS', 'IMPACT_TREE_MCP_SUPERVISED', 'IMPACT_TREE_TARGET_REPO', 'NODE_OPTIONS',
+const DROPPED = ['IMPACT_TREE_POSTHOG_KEY', 'IMPACT_TREE_POSTHOG_HOST', 'IMPACT_TREE_CMD', 'IMPACT_TREE_IMPL', 'WORKSPACE_FOLDER_PATHS', 'IMPACT_TREE_MCP_SUPERVISED', 'IMPACT_TREE_TARGET_REPO', 'NODE_OPTIONS',
   'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE'];
 
 /**
@@ -79,4 +82,4 @@ function childEnv(tmp, extra = {}) {
  */
 const TYPESCRIPT_PACKAGE = path.join(ROOT, 'node_modules', 'typescript');
 
-module.exports = { COMMAND, SECRETS, childEnv, privateTmp, TYPESCRIPT_PACKAGE };
+module.exports = { COMMAND, IMPL, SECRETS, childEnv, privateTmp, TYPESCRIPT_PACKAGE };
