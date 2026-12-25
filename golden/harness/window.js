@@ -5,10 +5,11 @@
 // and GitHub are quiet; nothing sleeps for a fixed time to let something happen.
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { fork, execFileSync } = require('node:child_process');
 const { SECRETS, IMPL, childEnv, privateTmp, TYPESCRIPT_PACKAGE } = require('./system');
-const { repoFor } = require('./repo');
+const { repoFor, onceFor } = require('./repo');
 const { startGitHub } = require('./github');
 
 /** How long an action or an expected outcome may take, milliseconds: a slow machine's, not a limit of the system. */
@@ -31,12 +32,15 @@ function realGit() {
   return bin;
 }
 
-/** Folders of this run, shared by its windows: clones to copy, and Node's compile cache. */
+/** The folder of this run, shared by its windows. */
 const shared = privateTmp();
 process.on('exit', () => fs.rmSync(shared, { recursive: true, force: true }));
 process.env.PATH = `${realGit()}${path.delimiter}${process.env.PATH}`;
-/** @type {Map<string, { origin: string, clone: string }>} */
+/** @type {Map<string, { origin: string, clone: string, untouched: string }>} */
 const fixtures = new Map();
+
+/** What changes in a clone as soon as git or an editor writes to it. @param {string} clone */
+const stateOf = (clone) => JSON.stringify([clone, path.join(clone, '.git'), path.join(clone, '.git', 'refs')].map((dir) => [fs.statSync(dir).mtimeMs, fs.readdirSync(dir)]));
 
 /**
  * A fixture's two sides, built once: the repository GitHub holds (`main`, and the pull request's
@@ -49,20 +53,21 @@ function fixtureOf(spec) {
   const known = fixtures.get(key);
   if (known) return known;
   const origin = repoFor({ ...spec, branch: 'discount', typescript: false });
-  const clone = path.join(shared, `clone-${fixtures.size}`);
-  const git = (/** @type {string} */ cwd, /** @type {string[]} */ ...args) => execFileSync('git', args, { cwd, stdio: ['ignore', 'pipe', 'ignore'] });
-  git(origin, 'update-ref', 'refs/pull/7/head', 'discount');
-  git(shared, 'clone', '-q', '--branch', 'main', '--single-branch', origin, clone);
-  const ssh = `${clone}-ssh.sh`;
-  fs.writeFileSync(ssh, `#!/bin/sh\nexec git upload-pack '${origin}'\n`, { mode: 0o755 });
-  for (const [k, v] of [['user.email', 'golden@example.com'], ['user.name', 'golden'], ['remote.origin.url', 'git@github.com:acme/shop.git'], ['core.sshCommand', ssh], ['ssh.variant', 'simple']]) git(clone, 'config', k, v);
-  // Few files, as every window copies them: one pack, and none of the samples and logs.
-  git(clone, 'repack', '-adq');
-  git(clone, 'pack-refs', '--all');
-  for (const unused of ['hooks', 'logs', 'info']) fs.rmSync(path.join(clone, '.git', unused), { recursive: true, force: true });
-  fs.mkdirSync(path.join(clone, 'node_modules'));
-  fs.symlinkSync(TYPESCRIPT_PACKAGE, path.join(clone, 'node_modules', 'typescript'), 'junction');
-  const fixture = { origin, clone };
+  // The version changes when what is made here does: a kept clone is never rebuilt.
+  const clone = onceFor(['review clone 2', origin, TYPESCRIPT_PACKAGE], (dir) => {
+    const git = (/** @type {string[]} */ ...args) => execFileSync('git', ['-C', dir, ...args], { stdio: ['ignore', 'pipe', 'ignore'] });
+    fs.mkdirSync(dir, { recursive: true });
+    execFileSync('git', ['-C', origin, 'update-ref', 'refs/pull/7/head', 'discount']);
+    git('clone', '-q', '--branch', 'main', '--single-branch', origin, '.');
+    for (const [k, v] of [['user.email', 'golden@example.com'], ['user.name', 'golden'], ['remote.origin.url', 'git@github.com:acme/shop.git'], ['ssh.variant', 'simple'], ['core.sshCommand', `sh -c "exec git upload-pack '${origin}'"`]]) git('config', k, v);
+    // Few files, as windows copy them: one pack, and none of the samples and logs.
+    git('repack', '-adq');
+    git('pack-refs', '--all');
+    for (const unused of ['hooks', 'logs', 'info']) fs.rmSync(path.join(dir, '.git', unused), { recursive: true, force: true });
+    fs.mkdirSync(path.join(dir, 'node_modules'));
+    fs.symlinkSync(TYPESCRIPT_PACKAGE, path.join(dir, 'node_modules', 'typescript'), 'junction');
+  });
+  const fixture = { origin, clone, untouched: stateOf(clone) };
   fixtures.set(key, fixture);
   return fixture;
 }
@@ -74,7 +79,7 @@ function fixtureOf(spec) {
 function startHost() {
   const tmp = privateTmp();
   const child = fork(path.join(__dirname, 'editor', 'host.js'), [], { cwd: shared, silent: true, execArgv: [],
-    env: childEnv(tmp, { NODE_PATH: path.join(__dirname, 'editor', 'packages'), NODE_COMPILE_CACHE: path.join(shared, 'compiled') }) });
+    env: childEnv(tmp, { NODE_PATH: path.join(__dirname, 'editor', 'packages'), NODE_COMPILE_CACHE: path.join(os.tmpdir(), 'impact-tree-golden', 'compiled') }) });
   let output = '';
   child.stdout?.on('data', (d) => { output += d; });
   child.stderr?.on('data', (d) => { output += d; });
@@ -103,31 +108,32 @@ const idle = [];
 const endHosts = () => { for (const h of idle.splice(0)) h.end(); };
 
 /**
- * @param {{ repo: import('./repo').RepoSpec, github?: import('./github').GitHubSpec, settings?: Record<string, any>, signedIn?: string|null, scopes?: string[] }} given
+ * @param {{ repo: import('./repo').RepoSpec, github?: import('./github').GitHubSpec, settings?: Record<string, any>, signedIn?: string|null, scopes?: string[], ownClone?: boolean }} given
  *   `scopes`: what the editor says the sign-in may do, default what GitHub grants it.
+ *   `ownClone`: something here writes to the clone. Windows that only read it share one, and closing one checks that.
  */
-async function openWindow({ repo, github: spec, settings = {}, signedIn = 'rev', scopes = (spec && spec.scopes) || ['repo'] }) {
+async function openWindow({ repo, github: spec, settings = {}, signedIn = 'rev', scopes = (spec && spec.scopes) || ['repo'], ownClone = true }) {
   const tmp = privateTmp();
-  const { origin, clone } = fixtureOf(repo);
-  const github = await startGitHub({ origin, spec });
-  const root = path.join(tmp, 'shop');
-  fs.cpSync(clone, root, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
+  const { origin, clone, untouched } = fixtureOf(repo);
+  let github = await startGitHub({ origin, spec });
+  const root = ownClone ? path.join(tmp, 'shop') : clone;
+  if (ownClone) fs.cpSync(clone, root, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
   const host = idle.pop() || startHost();
   const { ask } = host;
 
-  /** Until nothing runs: no request at GitHub (one it holds does not count), no command under way. */
+  /** Until nothing runs, seen twice: no command, git process, file access or request; one that GitHub holds, and the command waiting for it, do not count. */
   async function quiet() {
     const until = Date.now() + PATIENCE;
-    for (let calm = 0, seen = -1; calm < 3;) {
-      const { busy, problems } = await ask('ping');
+    for (;;) {
+      const before = github.activity().requests;
+      const { busy, working, requests: sent, problems } = await ask('ping', { held: github.holding() });
       if (problems.length) throw new Error(`the extension failed: ${problems.join('\n')}`);
       const broken = github.problem();
       if (broken) throw broken;
       const { active, requests } = github.activity();
-      calm = (busy && !github.holding()) || active || requests !== seen ? 0 : calm + 1;
-      seen = requests;
-      if (Date.now() > until) throw new Error(`still running after ${PATIENCE} ms (commands ${busy}, requests ${active})`);
-      await pause(4);
+      if (!busy && !working && !active && sent <= github.holding() && requests === before) return;
+      if (Date.now() > until) throw new Error(`still running after ${PATIENCE} ms (commands ${busy}, requests ${active || sent}, processes or files ${working})`);
+      await pause(1);
     }
   }
   /** @param {string} op @param {any} [args] */
@@ -143,15 +149,36 @@ async function openWindow({ repo, github: spec, settings = {}, signedIn = 'rev',
     settings: { 'impactTree.prewarm': false, ...settings } });
   await quiet();
   return {
-    github, root, ask, act, quiet, PATIENCE,
+    get github() { return github; }, root, ask, act, quiet, PATIENCE,
     /** Everything the extension wrote, for the leak scan. */
     written: async () => host.output() + await ask('written'),
+    /**
+     * Hands the window to the next scenario: tidied, and on another GitHub with the same commits.
+     * @param {import('./github').GitHubSpec} [spec]
+     * @param {boolean} [reopen] the tab was used, so it is closed and opened again
+     * @returns {Promise<boolean>} false when something of the last scenario is left: use another window
+     */
+    async next(spec, reopen = false) {
+      const last = github;
+      last.clearFaults();
+      last.release();
+      await act('tidy');
+      if ((await ask('leftovers')).length) return false;
+      github = await startGitHub({ origin, spec });
+      await ask('next', { github: github.url });
+      await last.close();
+      if (reopen) { await ask('closeTab'); await act('palette', 'Open pull request tab'); }
+      await act('click', 'Refresh');
+      if (reopen) await ask('next', { github: github.url });
+      return !(await ask('leftovers', { viewed: !!(spec && spec.viewed) })).length;
+    },
     /** Closes the window. @param {boolean} [clean] false after a failure: the process is not used again. */
     async close(clean = true) {
       let failed = null;
       try { await ask('stop'); } catch (e) { failed = e; }
       if (clean && !failed) idle.push(host); else host.end();
       await github.close();
+      if (clean && !failed && !ownClone && stateOf(clone) !== untouched) failed = new Error('this window changed the clone it shares: it needs `ownClone`');
       fs.rmSync(tmp, { recursive: true, force: true });
       if (clean && failed) throw failed;
     },
