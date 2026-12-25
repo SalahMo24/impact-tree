@@ -12,6 +12,22 @@ const vscode = /** @type {any} */ (require('./packages/vscode'));
 const { typescriptServer } = require('./typescript');
 
 const { __editor: editor, Range, Uri } = vscode;
+const nativeFetch = globalThis.fetch;
+
+/**
+ * Route only GitHub API requests to this window's server. The host is a dedicated child
+ * process reused across windows, so each window starts from the original fetch.
+ * @param {string} github
+ * @returns {typeof fetch}
+ */
+function windowFetch(github) {
+  return async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.origin !== 'https://api.github.com') throw new Error('Unexpected network request in golden window');
+    const local = github + url.pathname + url.search;
+    return nativeFetch(input instanceof Request ? new Request(local, input) : local, { ...init, redirect: 'error' });
+  };
+}
 
 /** Why an action is not possible now; the driver tries again until it is, or its time is up. */
 class NotYet extends Error {}
@@ -104,7 +120,7 @@ const pressed = (/** @type {string|null} */ problem) => { if (problem) notYet(pr
 const ops = {
   async start({ github, impl, root, storage, settings, signedIn, scopes, token }) {
     editor.reset();
-    process.env.IMPACT_TREE_GITHUB_API = github;
+    globalThis.fetch = windowFetch(github);
     process.chdir(root);
     const manifest = JSON.parse(fs.readFileSync(path.join(impl, 'package.json'), 'utf8'));
     editor.setup = { root, manifest, settings, signedIn, scopes, token };
