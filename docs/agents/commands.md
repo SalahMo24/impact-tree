@@ -34,7 +34,7 @@ runs the quick tests (~16 s). `--no-verify` skips them for one commit or push; s
 | `npm run t -- <name…>` | the test files whose path contains each name: one line per file (pass/fail counts, time), failing lines included; `--verbose` prints a failing file's whole output |
 | `npm test` | the full suite, parallel, with a per-file deadline |
 | `npm run test:quick` | the quick tier |
-| `npm run golden` | the golden suite only (`golden/`, ~15 s); `npm test` includes it. `IMPACT_TREE_IMPL=<checkout>` runs it against another checkout (the strength gate); `IMPACT_TREE_CMD=<executable>` runs it against any program that takes the same arguments, in any language |
+| `npm run golden` | the golden suite only (`golden/`, ~1 min); `npm test` includes it. `IMPACT_TREE_IMPL=<checkout>` runs it against another checkout (the strength gate); `IMPACT_TREE_CMD=<executable>` runs it against any program that takes the same arguments, in any language |
 | `node test/run.js --only <substring>` | the manifest files whose path contains it (repeatable) |
 | `node test/run.js --file <path>` | one ad-hoc file through the runner's deadline |
 
