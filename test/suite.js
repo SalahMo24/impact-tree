@@ -189,6 +189,7 @@ const SUITE = [
   { file: 'test/mcp-server.test.js', tier: 'quick' },
   { file: 'golden/mcp/mcp.golden.test.js', costS: 12, tier: 'golden' },  // 13s
   { file: 'golden/pr-review/pr-review.golden.test.js', costS: 10, tier: 'golden' },  // 10s
+  { file: 'golden/feedback-send/feedback-send.golden.test.js', costS: 10, tier: 'golden' },
 ];
 
 /**

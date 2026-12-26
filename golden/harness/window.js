@@ -108,11 +108,12 @@ const idle = [];
 const endHosts = () => { for (const h of idle.splice(0)) h.end(); };
 
 /**
- * @param {{ repo: import('./repo').RepoSpec, github?: import('./github').GitHubSpec, settings?: Record<string, any>, signedIn?: string|null, scopes?: string[], ownClone?: boolean }} given
+ * @param {{ repo: import('./repo').RepoSpec, github?: import('./github').GitHubSpec, settings?: Record<string, any>, signedIn?: string|null, scopes?: string[], ownClone?: boolean, storage?: boolean }} given
  *   `scopes`: what the editor says the sign-in may do, default what GitHub grants it.
  *   `ownClone`: something here writes to the clone. Windows that only read it share one, and closing one checks that.
+ *   `storage`: the editor gives the extension a folder for this workspace, as it does when a folder is open.
  */
-async function openWindow({ repo, github: spec, settings = {}, signedIn = 'rev', scopes = (spec && spec.scopes) || ['repo'], ownClone = true }) {
+async function openWindow({ repo, github: spec, settings = {}, signedIn = 'rev', scopes = (spec && spec.scopes) || ['repo'], ownClone = true, storage = true }) {
   const tmp = privateTmp();
   const { origin, clone, untouched } = fixtureOf(repo);
   let github = await startGitHub({ origin, spec });
@@ -145,11 +146,14 @@ async function openWindow({ repo, github: spec, settings = {}, signedIn = 'rev',
       }
     }
   }
-  await ask('start', { github: github.url, impl: IMPL, root, storage: path.join(tmp, 'storage'), signedIn, scopes, token: SECRETS.GITHUB_TOKEN,
+  const start = (reopen = false) => ask('start', { reopen, github: github.url, impl: IMPL, root, storage: storage ? path.join(tmp, 'storage') : null, signedIn, scopes, token: SECRETS.GITHUB_TOKEN,
     settings: { 'impactTree.prewarm': false, ...settings } });
+  await start();
   await quiet();
   return {
     get github() { return github; }, root, ask, act, quiet, PATIENCE,
+    /** Closes the window and opens the same folder again. */
+    async reopen() { await ask('stop'); await start(true); await quiet(); },
     /** Everything the extension wrote, for the leak scan. */
     written: async () => host.output() + await ask('written'),
     /**

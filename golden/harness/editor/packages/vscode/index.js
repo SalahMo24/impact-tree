@@ -77,6 +77,7 @@ const newWindow = () => ({
   /** @type {Array<{ kind: string, text: string, detail?: string, buttons: string[] }>} */ messages: [],
   /** Words of the buttons and choices the person will press, first match first. @type {string[]} */ answers: [],
   /** @type {string[]} */ browser: [],
+  /** Everything put on the clipboard. @type {string[]} */ clipboard: [],
   /** @type {Map<string, any>} */ contexts: new Map(),
   /** @type {Map<string, Function>} */ commands: new Map(),
   /** @type {Map<string, any>} */ providers: new Map(),
@@ -218,7 +219,7 @@ const vscode = {
   ExtensionMode: { Production: 1, Development: 2, Test: 3 }, SymbolKind: {},
   env: { appName: 'Visual Studio Code', appHost: 'desktop', isTelemetryEnabled: false, onDidChangeTelemetryEnabled: new EventEmitter().event, machineId: 'm', sessionId: 's', language: 'en', uriScheme: 'vscode',
     createTelemetryLogger: () => ({ logUsage() {}, logError() {}, dispose() {}, isUsageEnabled: false, isErrorsEnabled: false, onDidChangeEnableStates: new EventEmitter().event }),
-    clipboard: { async writeText() {} }, async openExternal(/** @type {any} */ u) { editor.browser.push(u.toString()); return true; } },
+    clipboard: { async writeText(/** @type {string} */ s) { editor.clipboard.push(s); } }, async openExternal(/** @type {any} */ u) { editor.browser.push(u.toString()); return true; } },
   extensions: { getExtension: () => undefined, onDidChange: new EventEmitter().event, all: [] },
   authentication: {
     onDidChangeSessions: events.sessions.event,
@@ -249,6 +250,7 @@ const vscode = {
       const list = await items;
       const words = list.map((/** @type {any} */ i) => (typeof i === 'string' ? i : i.label));
       editor.messages.push({ kind: 'pick', text: options.title || options.placeHolder || '', buttons: words });
+      if (editor.slow) await new Promise((r) => { editor.waiting.push(() => r(undefined)); });
       const at = answer(words);
       return at < 0 ? undefined : list[at];
     },

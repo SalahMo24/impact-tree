@@ -96,7 +96,7 @@ function renderItem(it, index) {
  * Render one feedback round. Throws on invalid input (it is internal data).
  * `timeZone` (an IANA name) makes the title time deterministic; default is local time.
  * @param {{ round: number, sentAtMs: number, branch: string|null, modeLabel: string,
- *   checkpointSha: string|null, items: FeedbackItem[], timeZone?: string }} o
+ *   checkpointSha: string|null, items: readonly FeedbackItem[], timeZone?: string }} o
  * @returns {string}
  */
 function renderRound(o) {

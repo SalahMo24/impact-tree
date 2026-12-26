@@ -179,7 +179,7 @@ test('update and remove change one draft; an unknown id is refused', async () =>
   assert.equal((await store.remove(b.id)).ok, false);
   assert.equal((await store.update('nope', 'x')).ok, false);
   assert.deepEqual(memento.values.get(STORAGE_KEY).items.map((i) => [i.id, i.body]), [[a.id, 'New text']]);
-  const cleared = await store.clear();
+  const cleared = await store.retire(store.list());
   assert.deepEqual(cleared, { ok: true, count: 1, warning: null });
   assert.deepEqual(memento.values.get(STORAGE_KEY), { version: 1, items: [] });
 });
