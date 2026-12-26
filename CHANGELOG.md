@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Feedback on several lines keeps its lines.** Drag over the line numbers' edge to comment on a
+  range: the draft used to fall back to the first line, in the diff, in **Feedback to send** and in
+  the file your agent reads. It now says `file:15-18`, and a change to any of those lines counts
+  when the next review tells you whether the code changed.
+
 ## 1.2.1 — 2026-12-23
 
 - **A pull request preview recovers from a lost connection to GitHub.** After sleep, or a VPN

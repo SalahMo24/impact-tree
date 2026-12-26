@@ -22,6 +22,8 @@ exists, nothing that fails afterwards may hide it or have it sent again.
   restart, and the drafts no longer wait to be sent. The next change that can be stored puts it right.
 - **R-SEND-7** Without a storage folder the round is saved, and it is said that no checkpoint was.
 - **R-SEND-8** A review opened while the round is being saved stays on screen.
+- **R-SEND-9** Feedback on several lines keeps all of them: in the diff, in "Feedback to send", after
+  a restart, in the round file, and when the next review says whether the code changed.
 
 Not covered: a write cut off halfway through the round file, and drafts that come back after a
 restart when nothing could be stored since (R-SEND-6 warns; they are not recognised as sent).

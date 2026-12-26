@@ -661,7 +661,7 @@ function activate(context, { clock = realClock } = {}) {
     });
     if (typeof body !== 'string') return;
     const quote = row.line ? readLines(path.join(owned.repoRoot(), ...row.file.split('/')), row.line, 5) : '';
-    const added = await feedbackDrafts.add({ file: row.file, line: row.line, symbol: row.symbol, caller: null, quote, body });
+    const added = await feedbackDrafts.add({ file: row.file, line: row.line, endLine: row.endLine, symbol: row.symbol, caller: null, quote, body });
     if (!added.ok) vscode.window.showErrorMessage(`Impact Tree: the reply was not added (${added.error.message}).`);
   }
 

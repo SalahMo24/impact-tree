@@ -21,7 +21,7 @@ const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const SHA_RE = /^[0-9a-fA-F]{4,64}$/;
 
 /**
- * @typedef {{ id: string, file: string, line: number|null, symbol: string|null,
+ * @typedef {{ id: string, file: string, line: number|null, endLine?: number, symbol: string|null,
  *   caller: { label: string, file: string, line: number }|null, quote: string,
  *   body: string, createdAtMs: number }} FeedbackItem
  * @typedef {'done'|'skipped'|'none'|'unreadable'} ItemStatus
@@ -35,6 +35,12 @@ function assertString(v, what) {
   if (typeof v !== 'string') throw new TypeError(`feedback: ${what} must be a string`);
   return v;
 }
+
+/**
+ * An item's lines as its place names them: `:15`, `:15-18` for several, or '' without a line.
+ * @param {{ line: number|null, endLine?: number }} item
+ */
+const linesText = ({ line, endLine }) => (line == null ? '' : endLine === undefined ? `:${line}` : `:${line}-${endLine}`);
 
 /** @param {string} s */
 const oneLine = (s) => s.replace(/[\r\n\u2028\u2029]+/g, ' ').trim();
@@ -69,11 +75,12 @@ function renderItem(it, index) {
   const file = oneLine(assertString(it.file, 'item.file'));
   if (!file) throw new TypeError('feedback: item.file is empty');
   if (it.line != null && !(Number.isInteger(it.line) && it.line >= 1)) throw new TypeError('feedback: invalid item.line');
+  if (it.endLine !== undefined && !(it.line != null && Number.isInteger(it.endLine) && it.endLine > it.line)) throw new TypeError('feedback: invalid item.endLine');
   const body = assertString(it.body, 'item.body');
   const quote = assertString(it.quote, 'item.quote');
   if (body.length > MAX_BODY_CHARS) throw new RangeError('feedback: body too long');
   if (quote.length > MAX_QUOTE_CHARS) throw new RangeError('feedback: quote too long');
-  let head = `## ${index}. ${file}${it.line != null ? `:${it.line}` : ''}`;
+  let head = `## ${index}. ${file}${linesText(it)}`;
   if (it.symbol != null) {
     const sym = oneLine(assertString(it.symbol, 'item.symbol'));
     if (sym) head += ` · ${sym}`;
@@ -300,8 +307,8 @@ function parseOldHunks(diffText) {
 }
 
 /**
- * Did the code near `line` change? 'unknown' when the diff could not be read.
- * @param {{ hunks: Array<{ oldStart: number, oldCount: number }>|null, line: number|null, window?: number }} o
+ * Did the code near `line` (to `endLine`, for several lines) change? 'unknown' when the diff could not be read.
+ * @param {{ hunks: Array<{ oldStart: number, oldCount: number }>|null, line: number|null, endLine?: number, window?: number }} o
  * @returns {'changed'|'unchanged'|'unknown'}
  */
 function codeChangedNear(o) {
@@ -315,7 +322,7 @@ function codeChangedNear(o) {
   if (line == null) return hunks.length > 0 ? 'changed' : 'unchanged';
   if (!Number.isInteger(line) || line < 1) return 'unknown';
   const lo = line - window;
-  const hi = line + window;
+  const hi = (o.endLine === undefined ? line : o.endLine) + window;
   for (const h of hunks) {
     // Removed/replaced lines are oldStart..oldStart+oldCount-1; a pure insertion sits
     // between oldStart and oldStart+1.
@@ -327,5 +334,5 @@ function codeChangedNear(o) {
 
 module.exports = {
   renderRound, parseRound, statusesFor, roundFileName, nextRoundNumber, promptFor, shellQuote,
-  parseOldHunks, codeChangedNear, MAX_TEXT_BYTES,
+  parseOldHunks, codeChangedNear, linesText, MAX_TEXT_BYTES,
 };

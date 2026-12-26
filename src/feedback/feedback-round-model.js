@@ -8,12 +8,14 @@
 // near the item changed. An item needs attention (amber) when the two disagree or when
 // either is not known: a "done" with no code change must never look fine.
 
+const { linesText } = require('./feedback-file');
+
 /** @typedef {import('./feedback-file').ItemStatus} ItemStatus */
 /** @typedef {'changed'|'unchanged'|'unknown'} CodeChange */
 /**
  * What Send feedback remembers about a round, so the read-back does not depend on the
  * headings in the file (an agent may edit them).
- * @typedef {{ id: string, file: string, line: number|null, symbol: string|null, summary: string }} SentItem
+ * @typedef {{ id: string, file: string, line: number|null, endLine?: number, symbol: string|null, summary: string }} SentItem
  * @typedef {{ round: number, relPath: string, checkpointSha: string, sentAtMs: number, items: SentItem[] }} SentRound
  */
 
@@ -42,7 +44,7 @@ function needsAttention(status, change) {
 }
 
 /** @param {SentItem} item */
-const placeOf = (item) => `${item.file}${item.line != null ? `:${item.line}` : ''}${item.symbol ? ` · ${item.symbol}` : ''}`;
+const placeOf = (item) => `${item.file}${linesText(item)}${item.symbol ? ` · ${item.symbol}` : ''}`;
 
 /**
  * @param {{ round: SentRound, statuses: Map<string, { status: ItemStatus, reason: string|null }>,
@@ -104,6 +106,7 @@ function isSentRound(r) {
   if (!Number.isFinite(r.sentAtMs) || !Array.isArray(r.items) || r.items.length > 200) return false;
   return r.items.every((/** @type {any} */ i) => i && typeof i === 'object' && typeof i.id === 'string' && ID_RE.test(i.id)
     && typeof i.file === 'string' && i.file !== '' && (i.line === null || (Number.isInteger(i.line) && i.line >= 1))
+    && (i.endLine === undefined || (i.line !== null && Number.isInteger(i.endLine) && i.endLine > i.line))
     && (i.symbol === null || typeof i.symbol === 'string') && typeof i.summary === 'string');
 }
 
