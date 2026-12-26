@@ -16,6 +16,7 @@ const { TYPESCRIPT_PACKAGE } = require('./system');
  * @typedef {object} RepoSpec
  * @property {Record<string, string>} base files committed on `main`
  * @property {Record<string, string|null>} change files the branch commits (null deletes)
+ * @property {Record<string, string|null>} [second] files a second branch, `smaller`, commits on `main`
  * @property {Record<string, string|null>} [uncommitted] edits left in the working tree
  * @property {string} [branch] default `feature`
  * @property {boolean} [typescript] link the TypeScript package into node_modules (default true)
@@ -42,10 +43,13 @@ function build(dir, spec) {
   write(dir, { '.gitignore': 'node_modules\n', ...spec.base });
   git(['add', '-A']);
   git(['commit', '-qm', 'base']);
-  git(['checkout', '-qb', spec.branch || 'feature']);
-  write(dir, spec.change);
-  git(['add', '-A']);
-  git(['commit', '-qm', 'change']);
+  for (const [branch, files] of /** @type {Array<[string, Record<string, string|null>|undefined]>} */ ([['smaller', spec.second], [spec.branch || 'feature', spec.change]])) {
+    if (!files) continue;
+    git(['checkout', '-qb', branch, 'main']);
+    write(dir, files);
+    git(['add', '-A']);
+    git(['commit', '-qm', 'change']);
+  }
   if (spec.uncommitted) write(dir, spec.uncommitted);
   if (spec.typescript !== false) {
     fs.mkdirSync(path.join(dir, 'node_modules'), { recursive: true });

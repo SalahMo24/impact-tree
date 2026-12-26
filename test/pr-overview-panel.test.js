@@ -1,10 +1,10 @@
 'use strict';
 // The Pull Request tab's adapter, where golden scenarios do not reach: forged or outdated page
-// messages, and moving to another pull request. Everything else about it is a golden scenario (golden/pr-review/).
+// messages, the limit of kept summaries, and picks that ended. Everything else about it is a golden scenario (golden/pr-review/).
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createPullRequestPanel, parseMessage, MAX_DRAFTS } = require('../src/views/pr-tab/pr-overview-panel');
-const { fakeWebviewPanel, deferred } = require('./extension-env');
+const { fakeWebviewPanel } = require('./extension-env');
 const vscodeStub = require('./vscode-stub');
 
 const TARGET = Object.freeze({ owner: 'o', name: 'r', number: 7, headOid: 'a'.repeat(40) });
@@ -214,7 +214,6 @@ const mergeable = (merge = {}, { state = 'OPEN' } = {}) => {
   model.pr.state = state;
   return ready(model);
 };
-const OID = 'f'.repeat(40);
 
 test('merge: a method the page does not offer is refused even if the page posts it, without a modal', async () => {
   const env = setup(mergeable({ methods: { merge: true, squash: true, rebase: false } }), { modalAnswer: 'Rebase and merge' });
@@ -244,43 +243,6 @@ test('merge: nothing is asked or sent unless the state is clean, whatever the pa
     assert.deepEqual(env.store.calls.merge, [], state);
     env.dispose();
   }
-});
-
-test('merge: a merge that finishes after its tab closed publishes nothing to a page, and the next tab has no result', async () => {
-  const env = setup(mergeable(), { modalAnswer: 'Squash and merge' });
-  env.open();
-  const answer = deferred();
-  env.store.answers.merge.push(answer.promise);
-  await env.send({ type: 'merge', method: 'SQUASH' });
-  const first = env.panel();
-  env.store.set(ready(reviewModel({ number: 8 }), { ...TARGET, number: 8 }));
-  assert.ok(first.disposed);
-  answer.resolve({ ok: true, value: OID });
-  await settle();
-  assert.deepEqual(env.seen.log.filter((m) => /disposed/.test(m)), []);
-  assert.deepEqual(env.seen.infos, ['Impact Tree: PR #7 was merged into main'], 'the merge happened, so the user is told');
-  env.store.set(mergeable());
-  env.open();
-  assert.ok(!/Merged into main as/.test(textOf(env.panel())));
-  env.dispose();
-});
-
-// ---- closing with the review --------------------------------------------------------
-
-test('the tab closes when the pull request review ends or moves to another pull request, not on a new head', () => {
-  const env = setup();
-  env.open();
-  env.store.set({ kind: 'loading', target: { ...TARGET, headOid: 'b'.repeat(40) }, previous: reviewModel() });
-  assert.ok(!env.panel().disposed, 'same pull request, new head: still open');
-  env.store.set({ kind: 'none' });
-  assert.ok(env.panel().disposed);
-  assert.equal(env.panel().listeners(), 0, 'its message subscription is gone');
-  env.store.set(ready());
-  env.open();
-  env.store.set(ready(reviewModel({ number: 8 }), { ...TARGET, number: 8 }));
-  assert.ok(env.panel().disposed);
-  assert.equal(env.seen.panels.length, 2);
-  env.dispose();
 });
 
 const RUN_URL = 'https://github.com/o/r/runs/1';

@@ -70,7 +70,7 @@ order of independent messages are not promised. Words are, where a person decide
 
 - **R-CMT-1** Comments can start exactly on the lines GitHub's diff shows, on both sides, for the
   reviewed head only: not in a local review, not before the review is loaded, not in a file with
-  unsaved edits, not in a checkout moved to another commit.
+  unsaved edits, not in a checkout with uncommitted changes or moved to another commit.
 - **R-CMT-2** Start review keeps the comment pending; Comment now posts it; with a review pending,
   Add review comment joins it. One line or several; the head or the base side.
 - **R-CMT-3** An empty comment, lines of two hunks, and lines of an edited file are not sent.
@@ -103,11 +103,23 @@ order of independent messages are not promised. Words are, where a person decide
   loaded stay local.
 - **R-VWD-5** At most 200 files wait to be sent; the others say they were not synced.
 
+## Moving to another pull request
+
+- **R-MOV-1** Each pull request keeps its own threads, ticks, marks, pending review and summary. Moving
+  shows only the new one's, even where both change the same lines; moving back shows the first one's
+  again, at its current head.
+- **R-MOV-2** What was being read for the one left is dropped: neither its answer nor its failure shows.
+- **R-MOV-3** What was being sent still lands, once, on the pull request it was written for, and its
+  outcome is said; a refused review keeps its summary there. What was waiting is not sent. The new
+  one loads once that is answered.
+- **R-MOV-4** An open comment box, edit or suggestion draft closes with its pull request, in previews and
+  in checkouts, where both show the same files.
+- **R-MOV-5** A pick given up changes nothing. One that failed says why and can be refreshed; a tab the
+  reviewer closed stays closed.
+
 ## Read in the code and not covered here
 
-- Moving from one pull request to another while something is being sent or loaded, and the kept
-  summaries' limit (20 pull requests): the scripted GitHub holds one pull request. Development tests
-  keep this (`test/pr-review-store`, `pr-overview-panel`, `viewed-sync`, `review-comments`).
+- The kept summaries' limit (20 pull requests): `test/pr-overview-panel`; the scripted GitHub holds two.
 - Messages forged to the page's channel, its security policy, names from GitHub as text, and avatars'
   hosts: `test/pr-overview-panel`, `test/pr-overview-html`. The limit on files read:
   `test/pr-review-data`. The threads filter: `test/review-threads`.

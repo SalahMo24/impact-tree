@@ -7,9 +7,9 @@
 // counts what was sent, so an extra write shows) and what the window shows. `drawn` compares the
 // threads in the diff with GitHub's. Format: scenarios.js, plus `then('words', {...})` as a step.
 
-const { matches, someItem, unordered } = require('../harness/expect');
-const { HEAD, SHOP } = require('./repos');
-const { CART, WHY, shop, docs, thread, pendingOn3, check, box, send, onThread, onComment, fault, tick, said, review, suggestion, apply, cartWith } = require('./scenarios');
+const { matches, someItem, unordered, ABSENT } = require('../harness/expect');
+const { HEAD, SHOP, TWO } = require('./repos');
+const { CART, WHY, shop, docs, thread, pendingOn3, check, box, send, onThread, onComment, fault, tick, said, review, suggestion, apply, cartWith, PREVIEW } = require('./scenarios');
 
 /** @typedef {[string, any?]} Step */
 /** @type {import('./scenarios').Row[]} */
@@ -142,5 +142,77 @@ sequence('SSQ-01', 'R-SUG-2', 'applied once; the second time the line is no long
 const outside = '\n\n---\n**Caller outside this PR\'s diff:** `one` in `src/cart.ts`, line 14: not changed by this PR.\nhttps://github.com/acme/shop/blob/{head}/src/cart.ts#L14';
 sequence('SSQ-02', 'R-CAL-1', 'a call in a changed file, on a line the diff does not show', { repo: SHOP }, 'checkout', [
   ['rowAction', { row: 'price > one', title: 'Comment on this call' }], then('a draft on the change', { threads: [{ path: 'src/price.ts', lines: '1', label: matches(/^About caller one/) }] }), send('Comment now', 'Rounds'), then('sent', { github: { threads: [{ path: 'src/price.ts', line: 1, comments: [`rev: Rounds${outside}`] }] } })]);
+
+// ---- moving to another pull request: what is under way x how it ends x coming back -----------
+const two = (/** @type {any} */ first = {}, /** @type {any} */ second = {}) => ({ repo: TWO, github: { ...first, second } });
+/** @param {number} n @param {string[]} [answers] @returns {Step[]} */
+const to = (n, answers = ['Preview impact']) => [['clickRow', 'Review something else…'], ['answers', answers], ['clickRow', `#${n}`]];
+const CHECK_OUT = ['Check out and analyse', 'Check out'];
+/** @type {Step} */ const CART_DIFF = ['clickRow', 'cart.ts'];
+/** @type {Step} */ const RELEASE = ['release'];
+const SEVEN = 'Discount on large carts #7', EIGHT = 'A smaller discount #8';
+const PENDING = (/** @type {number} */ n) => `✎ ${n} pending · Submit review…`;
+const EIGHT_ON_26 = thread('Eight', { line: 26 });
+/** #8 as it is when nothing was done to it: what a move must never change. @param {string} at */
+const eightUntouched = (at, more = {}) => then(at, { github: { second: { writes: 0, state: 'OPEN', pending: null, reviews: [], viewed: { 'README.md': ABSENT, [CART]: ABSENT } } }, page: { shows: [EIGHT], hides: [SEVEN, 'scripted trouble'], boxes: [''] }, tree: { 'cart.ts': '[ ] 0/2' }, ...more });
+
+sequence('PSQ-01', 'R-MOV-1', 'each keeps its own threads, ticks, pending review and summary', two({ threads: [WHY, ...pendingOn3('First')] }, { threads: [EIGHT_ON_26], viewed: { 'README.md': 'VIEWED' } }), 'diff', [
+  tick('cart.ts'), ['type', 'Seven'], ...to(8), CART_DIFF, then('the second', { drawn8: CART, page: { shows: [EIGHT, 'smaller'], hides: [SEVEN, 'pending review', '1 of 1'], boxes: [''] }, window: { tabs: ['Pull Request #8'], status: [matches(/nothing needs attention/)] }, tree: { 'cart.ts': '[ ] 💬 1 · 0/2', label: matches(/^\[ \]/), 'README.md': matches(/^\[x\]/) }, github: { writes: 1, second: { writes: 0 } } }),
+  ['type', 'Eight'], tick('label'), box(3), send('Start review', 'Second'), then('a review of its own', { drawn8: CART, github: { pending: { comments: 1 }, second: { pending: { commit: '{head8}', comments: 1 } } }, tree: { 'cart.ts': matches(/^\[ \] 💬 1 .*✎ 1 · 1\/2/) } }),
+  ...to(7), CART_DIFF, then('back', { drawn: CART, page: { shows: [SEVEN, 'src/cart.ts:3 First'], hides: [EIGHT, 'Second'], boxes: ['Seven'] }, window: { tabs: ['Pull Request #7'], status: someItem(PENDING(1)) }, tree: { 'cart.ts': matches(/^\[x\] 💬 1 .*✎ 1 · 2\/2/), 'price.ts': '[ ] 0/2' } }),
+  ['click', 'Submit Review'], then('the first sent', { github: { pending: null, reviews: [review('COMMENTED', 'Seven')], second: { pending: { comments: 1 }, reviews: [] } } }),
+  ...to(8), then('the second again', { page: { boxes: ['Eight'], shows: ['src/cart.ts:3 Second'] }, tree: { label: matches(/^\[x\]/), total: matches(/^\[ \]/) } }),
+  ['click', 'Submit Review'], then('and sent', { github: { second: { pending: null, reviews: [{ by: 'rev', state: 'COMMENTED', body: 'Eight', commit: '{head8}' }] } }, page: { boxes: [''] } })]);
+sequence('PSQ-02', 'R-MOV-2', 'left before it was loaded: its answer shows nothing, coming back asks again', two({ threads: [WHY] }, { threads: [EIGHT_ON_26] }), 'list', [
+  fault('reviewThreads', 'hold', 1), ...PREVIEW, then('loading', { page: { shows: ['Loading pull request #7'] } }), ...to(8), CART_DIFF, then('the second', { drawn8: CART, page: { shows: [EIGHT] } }),
+  RELEASE, then('the first answered', { drawn8: CART, page: { shows: [EIGHT], hides: [SEVEN] }, tree: { 'cart.ts': '[ ] 💬 1 · 0/2' } }), fault('reviewThreads', 'hold', 1), ...to(7), then('loading again', { page: { shows: ['Loading pull request #7'], hides: [EIGHT] } }),
+  RELEASE, CART_DIFF, then('loaded', { drawn: CART, page: { shows: [SEVEN] } })]);
+sequence('PSQ-03', 'R-MOV-2', 'left while it refreshed or failed: the trouble stays behind', two({ threads: [WHY] }), 'diff', [
+  fault('reviewThreads', `hold, then ${REFUSED}`, 1), refresh, ...to(8), RELEASE, eightUntouched('the refresh failed', { saysNothing: true }), fault('reviewThreads', REFUSED, 1), refresh, then('its own refresh failed', { page: { shows: [EIGHT, 'scripted trouble'] } }),
+  ...to(7), CART_DIFF, then('back', { drawn: CART, page: { shows: [SEVEN], hides: ['scripted trouble'] } })]);
+sequence('PSQ-04', 'R-MOV-3', 'the review still being sent lands where it was written', two(), 'preview', [
+  fault('addPullRequestReview', 'hold', 1), ['type', 'Seven'], COMMENT, ...to(8), then('its load waits for what is being sent', { page: { shows: ['Loading pull request #8'], hides: ['Submitting your review…', SEVEN] } }), RELEASE,
+  then('sent', { github: { reviews: [review('COMMENTED', 'Seven')], writes: 1, second: { writes: 0, reviews: [] } }, page: { shows: [EIGHT], boxes: [''], buttons: { Comment: 'disabled' } }, window: said('info: Review submitted: you commented on PR #7') }), ['type', 'Eight'],
+  ...to(7), summary('back', '', { shows: [SEVEN] }), ...to(8), summary('and there', 'Eight')]);
+sequence('PSQ-05', 'R-MOV-3', 'the review refused after leaving keeps its summary', two(), 'preview', [
+  fault('addPullRequestReview', `hold, then ${REFUSED}`, 1), ['type', 'Seven'], COMMENT, ...to(8), RELEASE, eightUntouched('refused', { window: said(/^error: Impact Tree: The review was not submitted: .*scripted trouble/) }),
+  ...to(7), summary('back', 'Seven', { buttons: { Comment: 'enabled' } }), COMMENT, then('sent', { page: { boxes: [''] }, github: { reviews: [review('COMMENTED', 'Seven')], second: { writes: 0 } } })]);
+const SQUASH = /** @type {Step[]} */ ([['choose', 'Squash and merge'], ['answers', ['Squash and merge']], ['click', 'Merge…']]);
+sequence('PSQ-06', 'R-MOV-3', 'a merge that ends after leaving', two(), 'preview', [
+  fault('mergePullRequest', `hold, then ${REFUSED}`, 1), ...SQUASH, ...to(8), RELEASE, eightUntouched('refused', { github: { state: 'OPEN', second: { state: 'OPEN', writes: 0 } }, page: { hides: ['GitHub refused the merge'], buttons: { 'Merge…': 'enabled' } }, window: said(/^error: Impact Tree: GitHub refused the merge: .*scripted trouble/) }),
+  ...to(7), then('back', { page: { hides: ['GitHub refused the merge'], buttons: { 'Merge…': 'enabled' } } }), fault('mergePullRequest', 'hold', 1), ...SQUASH, ...to(8), RELEASE,
+  eightUntouched('merged', { github: { merged: 'SQUASH', second: { state: 'OPEN', merged: null, writes: 0 } }, page: { shows: [EIGHT, 'Open'], hides: ['Merged into main'], buttons: { 'Merge…': 'enabled' } }, window: said('info: Impact Tree: PR #7 was merged into main') }),
+  ...SQUASH, then('and the second', { github: { writes: 1, second: { merged: 'SQUASH', writes: 1 } } })]);
+sequence('PSQ-07', 'R-MOV-3', 'marks: the one being sent lands, those waiting are not sent, and the second has its own', two(), 'preview', [
+  fault('markFileAsViewed', 'hold', 1), tick('cart.ts'), tick('price.ts'), ...to(8), RELEASE, eightUntouched('the first marked', { github: { viewed: { [CART]: 'VIEWED', 'src/price.ts': ABSENT }, second: { writes: 0 } } }), tick('README.md'),
+  then('released', { github: { viewed: { [CART]: 'VIEWED', 'src/price.ts': ABSENT }, writes: 1, second: { viewed: { 'README.md': 'VIEWED', [CART]: ABSENT }, writes: 1 } }, tree: { 'cart.ts': '[ ] 0/2', 'README.md': '[x]' } }),
+  ...to(7), then('back', { github: { writes: 1 }, tree: { 'cart.ts': '[x] 2/2', 'price.ts': '[x] 2/2' } })]);
+sequence('PSQ-08', 'R-MOV-3', 'a mark refused after leaving is not the second\'s', two(), 'preview', [
+  fault('markFileAsViewed', `hold, then ${REFUSED}`, 1), tick('cart.ts'), ...to(8), RELEASE, eightUntouched('refused'), tick('cart.ts'), then('ticked there too', { github: { viewed: { [CART]: ABSENT }, second: { viewed: { [CART]: 'VIEWED' }, writes: 1 } }, tree: { 'cart.ts': '[x] 2/2' } }),
+  ...to(7), then('back', { github: { writes: 0 }, tree: { 'cart.ts': '[x] 2/2' } })]);
+sequence('PSQ-09', 'R-MOV-3', 'comments and answers being sent land where they were written; one that waited is not sent', two({ threads: [WHY] }, { threads: [thread('Eight')] }), 'diff', [
+  fault('resolveReviewThread', 'hold', 1), onThread('Why', 'Resolve conversation'), send('Reply', 'Too late', 'Why'), ...to(8), CART_DIFF, RELEASE,
+  then('released', { drawn8: CART, github: { writes: 1, threads: [{ resolved: true, comments: ['bob: Why 0.9?'] }], second: { writes: 0 } }, window: said(/^error: Impact Tree: could not post this reply — /) }),
+  ...to(7), CART_DIFF, then('back', { drawn: CART }), fault('addPullRequestReview', 'hold', 1), box(26), send('Comment now', 'Seven'), ...to(8), CART_DIFF, RELEASE,
+  then('the comment', { drawn8: CART, github: { threads: [{}, { line: 26, comments: ['rev: Seven'] }], second: { writes: 0 } } }), ...to(7), CART_DIFF, fault('addPullRequestReview', `hold, then ${REFUSED}`, 1), box(4), send('Comment now', 'Lost'), ...to(8), CART_DIFF, RELEASE,
+  then('refused', { drawn8: CART, github: { pending: null, threads: { length: 2 }, second: { writes: 0 } }, window: said(/^error: Impact Tree: could not post this comment on src\/cart\.ts line 4 — .*scripted trouble/) })]);
+for (const [id, name, answers, from] of /** @type {Array<[string, string, string[], any]>} */ ([['PSQ-10', 'previews', ['Preview impact'], 'diff'], ['PSQ-11', 'checkouts, where both show the same files', CHECK_OUT, 'checkoutDiff']])) {
+  sequence(id, 'R-MOV-4', `an open box, an open edit and an unsent suggestion do not move along: ${name}`, two({ threads: [MINE] }, { threads: [thread('Eight', { line: 26 })] }), from, [
+    box(4), edit('Mine'), ['select', { path: CART, from: 26, to: 26 }], ['editorAction', 'Suggest change'], then('three open', { threads: { length: 3 } }), ...to(8, answers), CART_DIFF, then('left', { drawn8: CART, github: { writes: 0, second: { writes: 0 } } }),
+    box(3), send('Comment now', 'Here'), then('a comment on the second', { drawn8: CART, github: { writes: 0, second: { reviews: [{ commit: '{head8}' }], threads: [{}, { line: 3, comments: ['rev: Here'] }] } } }),
+    ...to(7, answers), CART_DIFF, then('back', { drawn: CART, page: { shows: [SEVEN] } })]);
+}
+sequence('PSQ-12', 'R-MOV-5', 'a pick given up changes nothing; one that failed says so, and a closed tab stays closed', two({ threads: [WHY] }), 'diff', [
+  ['type', 'Seven'], ['clickRow', 'Review something else…'], ['clickRow', '#8'], then('given up', { drawn: CART, page: { shows: [SEVEN], boxes: ['Seven'] } }), fault('/pulls/8', 'http 500'), ['answers', ['Preview impact']], ['clickRow', '#8'], then('failed', { threads: [], page: { hides: [SEVEN] }, tree: { 'PR #8: GitHub 500 on /repos/acme/shop/pulls/8': '', 'cart.ts': ABSENT }, window: { tabs: ['Pull Request #8'], ...said(/^error: .*500/) } }),
+  ['repair'], ['closeTab'], ['palette', 'Refresh'], then('refreshed', { window: { tabs: [], summary: matches(/^PR #8 · 3 changes/) } }), ...to(7), then('the first again', { window: { tabs: ['Pull Request #7'] }, page: { shows: [SEVEN], boxes: ['Seven'] } })]);
+sequence('PSQ-13', 'R-MOV-1', 'pushed to while away: the new head is reviewed, with the ticks of what did not change', two({ threads: [WHY] }), 'preview', [
+  tick('cart.ts'), ...to(8), github({ push: true, viewed: { [CART]: 'DISMISSED' } }), ...to(7), CART_DIFF, then('back', { drawn: CART, page: { shows: [SEVEN], hides: ['pushed'] }, tree: { 'cart.ts': matches(/^\[x\]/) }, github: { writes: 1 } })]);
+sequence('PSQ-14', 'R-MOV-2', 'back before the second was analysed: its analysis is dropped', two({ threads: [WHY] }), 'preview', [
+  fault('/pulls/8/files', 'hold', 1), ...to(8), then('analysing', { page: { shows: [EIGHT] }, tree: { 'Analysing…': matches(/./), 'cart.ts': ABSENT } }), ...to(7), CART_DIFF, RELEASE,
+  then('the first', { drawn: CART, page: { shows: [SEVEN] }, window: { tabs: ['Pull Request #7'], summary: matches(/^PR #7 /) }, tree: { 'gone.ts': matches(/0\/1/), 'README.md': ABSENT } })]);
+sequence('PSQ-15', 'R-MOV-3', 'the window closed: the mark being sent lands, those waiting are not sent', two(), 'preview', [
+  fault('markFileAsViewed', 'hold', 1), tick('cart.ts'), tick('price.ts'), ['reopen'], RELEASE, then('opened again', { github: { viewed: { [CART]: 'VIEWED', 'src/price.ts': ABSENT }, writes: 1 }, window: { tabs: [] } })]);
+sequence('PSQ-16', 'R-TAB-3', 'Refresh pressed again while one runs: the first one\'s failure is not shown', shop({ threads: [WHY] }), 'diff', [
+  fault('reviewThreads', `hold, then ${REFUSED}`, 1), refresh, github({ pr: { title: 'Bigger discount' } }), ['palette', 'Refresh'], RELEASE, then('refreshed', { drawn: CART, page: { shows: ['Bigger discount #7'], hides: ['scripted trouble'] }, saysNothing: true })]);
 
 module.exports = { sequences };

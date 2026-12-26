@@ -82,7 +82,7 @@ const newWindow = () => ({
   /** @type {Map<string, Function>} */ commands: new Map(),
   /** @type {Map<string, any>} */ providers: new Map(),
   /** @type {any[]} */ documents: [],
-  /** The two sides of each review diff opened: what a document shows. @type {Map<string, { path: string, side: 'LEFT'|'RIGHT' }>} */ sides: new Map(),
+  /** The two sides of each review diff opened, the last one opened last: what a document shows. @type {Map<string, { path: string, side: 'LEFT'|'RIGHT' }>} */ sides: new Map(),
   /** @type {any[]} */ controllers: [],
   /** @type {Map<string, any>} */ views: new Map(),
   /** @type {any[]} */ panels: [],
@@ -152,6 +152,7 @@ const builtIn = {
   setContext: (/** @type {string} */ key, /** @type {any} */ value) => { editor.contexts.set(key, value); },
   'vscode.diff': async (/** @type {any} */ left, /** @type {any} */ right, /** @type {string} */ _title, /** @type {any} */ options) => {
     const rel = (/** @type {any} */ u) => (u.scheme === 'file' ? path.relative(editor.setup.root, u.fsPath).split(path.sep).join('/') : u.path.replace(/^\/+/, ''));
+    for (const uri of [left, right]) editor.sides.delete(uri.toString());
     editor.sides.set(left.toString(), { path: rel(right), side: 'LEFT' });
     editor.sides.set(right.toString(), { path: rel(right), side: 'RIGHT' });
     await openTextDocument(left);

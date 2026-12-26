@@ -35,3 +35,20 @@ the refactor and the rewrite had 0 red. Of eight new bugs by a seeder who saw no
 caught. The eighth took Cancel off a suggestion draft while a review is pending: of the three button
 sets that change with a pending review, only the reply's was checked whole. SUG-07 and CMT-27 now
 check the other two, and SUG-07 catches it.
+
+## Moving between two pull requests (2026-12-27)
+
+The scripted GitHub got a second pull request that changes the same lines as the first, and 16
+sequences (PSQ-01 to PSQ-16) walk what is under way x how it ends x coming back. A seeder who saw no
+tests planted eight bugs that need two pull requests to show, in the store (2), the tab (2), the
+marks, the comments, the ticks and the sidebar. The sequences, written before and not changed after,
+caught 8 of 8; on the unchanged product they had 0 red. The four old files as they were caught 1 of 8.
+
+Deleted on this evidence: 11 tests, among them all of `test/viewed-sync.test.js`. What each kept true:
+
+| Deleted | Now |
+|---|---|
+| store: a load superseded; a queued write refused; a refresh overtaken; a pushed head | PSQ-02, PSQ-14; PSQ-09; PSQ-16; TAB-11 |
+| tab: a merge that ends after its tab closed; the tab closes with the review | PSQ-06; TAB-12, PSQ-01 |
+| marks: a refusal or a success for the old one; a tick of an analysis not shown | PSQ-07, PSQ-08; PSQ-14 (no rows to tick) |
+| comments: where none can start; drafts when checkouts change | CMT-04, CMT-05, CMT-28, SUG-24; PSQ-11 |

@@ -44,7 +44,7 @@ const stateOf = (clone) => JSON.stringify([clone, path.join(clone, '.git'), path
 
 /**
  * A fixture's two sides, built once: the repository GitHub holds (`main`, and the pull request's
- * head at refs/pull/7/head) and the reviewer's clone of it, on `main`, to be copied. The
+ * head at refs/pull/7/head, a second one's at refs/pull/8/head) and the reviewer's clone of it, on `main`, to be copied. The
  * clone's remote is github.com, reached through a stand-in for ssh.
  * @param {import('./repo').RepoSpec} spec
  */
@@ -58,6 +58,7 @@ function fixtureOf(spec) {
     const git = (/** @type {string[]} */ ...args) => execFileSync('git', ['-C', dir, ...args], { stdio: ['ignore', 'pipe', 'ignore'] });
     fs.mkdirSync(dir, { recursive: true });
     execFileSync('git', ['-C', origin, 'update-ref', 'refs/pull/7/head', 'discount']);
+    if (spec.second) execFileSync('git', ['-C', origin, 'update-ref', 'refs/pull/8/head', 'smaller']);
     git('clone', '-q', '--branch', 'main', '--single-branch', origin, '.');
     for (const [k, v] of [['user.email', 'golden@example.com'], ['user.name', 'golden'], ['remote.origin.url', 'git@github.com:acme/shop.git'], ['ssh.variant', 'simple'], ['core.sshCommand', `sh -c "exec git upload-pack '${origin}'"`]]) git('config', k, v);
     // Few files, as windows copy them: one pack, and none of the samples and logs.

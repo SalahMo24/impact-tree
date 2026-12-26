@@ -27,13 +27,14 @@ async function step(w, [op, args]) {
   if (op === 'repair') { w.github.clearFaults(); return; }
   if (op === 'then') { await outcome(`${w.where} > ${args.at}`, w, args); return; }
   if (op === 'release') { w.github.release(); await w.quiet(); return; }
+  if (op === 'reopen') { await w.reopen(); return; }
   if (op === 'git') { require('node:child_process').execFileSync('git', args, { cwd: w.root, stdio: 'ignore' }); return; }
   await w.act(op, args);
 }
 
-/** `{head}`, `{base}` in expected strings are the pull request's commits. @param {any} v @param {any} github @returns {any} */
+/** `{head}`, `{base}` in expected strings are the pull request's commits, `{head8}` the second one's. @param {any} v @param {any} github @returns {any} */
 function named(v, github) {
-  if (typeof v === 'string') return v.replace(/\{(head|base)\}/g, (_, k) => github[k]);
+  if (typeof v === 'string') return v.replace(/\{(head8|head|base)\}/g, (_, k) => github[k]);
   if (Array.isArray(v)) return v.map((x) => named(x, github));
   if (!v || typeof v !== 'object' || v instanceof RegExp) return v;
   return Object.fromEntries(Reflect.ownKeys(v).map((k) => [k, named(v[k], github)]));
@@ -54,9 +55,10 @@ const packed = (s) => s.replace(/\s+/g, '');
 
 /** @param {string} where @param {any} w @param {any} then */
 async function check(where, w, then) {
-  const { page, github, saysNothing, drawn, ...rest } = named(then, w.github);
+  const { page, github, saysNothing, drawn, drawn8, ...rest } = named(then, w.github);
   delete rest.at;
   if (drawn) expectMatch(`${where} (threads against GitHub)`, await w.ask('threads'), unordered(drawnFrom(w.github.snapshot().threads, drawn)));
+  if (drawn8) expectMatch(`${where} (threads against GitHub's #8)`, await w.ask('threads'), unordered(drawnFrom(w.github.snapshot().second.threads, drawn8)));
   if (page) {
     const { shows = [], hides = [], ...controls } = page;
     const seen = await w.ask('page');
@@ -101,7 +103,7 @@ async function open(row) {
 }
 
 /** The tasks a reviewer has, by the first letters of a row's ID. */
-const TASKS = { loading: ['TAB', 'NET'], reading: ['SHOW', 'CHK'], merging: ['MRG', 'MSQ'], finishing: ['SUB', 'DSQ'], commenting: ['CMT', 'THR', 'TSQ'], suggesting: ['SUG', 'SSQ', 'CAL'], viewing: ['VWD', 'VSQ'] };
+const TASKS = { loading: ['TAB', 'NET'], reading: ['SHOW', 'CHK'], merging: ['MRG', 'MSQ'], finishing: ['SUB', 'DSQ'], commenting: ['CMT', 'THR', 'TSQ'], suggesting: ['SUG', 'SSQ', 'CAL'], viewing: ['VWD', 'VSQ'], moving: ['PSQ'] };
 /**
  * The task a row belongs to: rows that start from the same review of the same repository, in one window, one
  * after another. A checkout costs a second, so all rows that need one are one task. Null: a window of its own,
@@ -116,7 +118,7 @@ function taskOf(row) {
   return JSON.stringify([task, repo, settings, writesClone(row)]);
 }
 /** Whether the window has left the review it started with, which `tidy` does not undo. @param {import('./scenarios').Row} row */
-const leaves = (row) => row.when.some(([op, args]) => op === 'git' || (op === 'clickRow' && args === 'Review something else…'));
+const leaves = (row) => row.when.some(([op, args]) => op === 'git' || op === 'reopen' || (op === 'clickRow' && args === 'Review something else…'));
 /** Rows by task, the longest first: the last to finish is then a short one. @type {Array<import('./scenarios').Row[]>} */
 const tasks = (() => {
   /** @type {Map<string, import('./scenarios').Row[]>} */

@@ -34,6 +34,9 @@ const SHOP = {
   },
 };
 
+/** SHOP with pull request #8 beside #7: it changes the same lines of `src/cart.ts`, `total` to another text and `label` to the same one. */
+const TWO = { ...SHOP, second: { 'src/cart.ts': cart(' * 0.95', 'Sum'), 'README.md': lines('# The shop') } };
+
 /** One changed file and nothing that needs attention: a review with nothing against approving. */
 const DOCS = { base: { 'docs/a.md': lines('a') }, change: { 'docs/a.md': lines('b') } };
 
@@ -52,4 +55,4 @@ const ODD = {
 /** Texts the scenarios compare with. */
 const HEAD = { cart: SHOP.change['src/cart.ts'] };
 
-module.exports = { HEAD, SHOP, DOCS, MANY, ODD };
+module.exports = { HEAD, SHOP, TWO, DOCS, MANY, ODD };
