@@ -290,16 +290,21 @@ function createFeedbackDrafts(memento, { log = () => {}, now = realClock.now, ne
       return settled(commit(items.filter((i) => i !== item)), item);
     },
     /**
-     * Deletes every draft (F3 does this once they are sent).
+     * Deletes the drafts that were sent, each only while it is still exactly what was sent:
+     * a draft added since, or whose body changed since, stays. Items are frozen and replaced
+     * on every change, so the same object means the same text.
+     * @param {readonly FeedbackItem[]} sent Items as `list()` gave them.
      * @returns {Promise<{ ok: true, count: number, warning: string|null } | { ok: false, error: Error }>}
-     *   `warning` as for `add`: the drafts are gone from this window but the write failed.
+     *   `count`: how many were deleted. `warning` as for `add`: they are gone from this window
+     *   but the write failed.
      */
-    async clear() {
+    async retire(sent) {
       if (disposed) return { ok: false, error: new Error('the feedback drafts are closed') };
-      const count = items.length;
+      const kept = items.filter((i) => !sent.includes(i));
+      const count = items.length - kept.length;
       if (!count) return { ok: true, count, warning: null };
       try {
-        await commit([]);
+        await commit(kept);
         return { ok: true, count, warning: null };
       } catch (e) {
         const warning = `the feedback drafts could not be saved (${/** @type {Error} */ (e).message})`;

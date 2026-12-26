@@ -7,9 +7,13 @@ const { realClock } = require('../engine/clock');
 //
 // Order matters for trust: the snapshot is taken first and the file is written second, so
 // a failure leaves the drafts untouched and nothing half-sent (a snapshot whose file could
-// not be written is removed again). Drafts are cleared only after both exist. The hand-off
-// comes last: if the agent cannot be started, the round is still saved and the message
-// says what did not happen.
+// not be written is removed again).
+//
+// The file is what makes a round saved. From then on nothing that fails may stop the rest or
+// look like a failed send, which would invite sending the round again: each later step reports
+// its own failure as a warning. The drafts that were sent, and only those, go first; what was
+// written or changed during the save stays for the next round. The hand-off comes after the
+// bookkeeping: if the agent cannot be started, the round is still saved and the message says so.
 
 const fs = require('fs');
 const path = require('path');
@@ -31,7 +35,7 @@ const errorText = (e) => (e instanceof Error ? e.message : String(e));
  *   caller: { label: string, file: string, line: number }|null, quote: string,
  *   body: string, createdAtMs: number }} FeedbackItem
  * @typedef {{
- *   drafts: { list: () => FeedbackItem[], clear: () => Promise<void>|void },
+ *   drafts: Pick<ReturnType<typeof import('./feedback-drafts').createFeedbackDrafts>, 'list' | 'retire'>,
  *   getSnapshotStore: () => any,
  *   session: any,
  *   workspaceState: { get: (k: string) => any, update: (k: string, v: any) => PromiseLike<void> },
@@ -71,14 +75,18 @@ function createSendFeedback(vscode, deps) {
  */
 async function send(vscode, deps, o) {
   const { drafts, session, log, now = realClock.now } = deps;
-  const items = drafts.list();
-  if (!items.length) { vscode.window.showInformationMessage('Impact Tree: there is no feedback to send. Add feedback on a change first.'); return; }
-  let repo;
-  try { repo = session.repoRoot(); } catch { vscode.window.showWarningMessage('Impact Tree: open a repository folder to send feedback.'); return; }
+  if (!drafts.list().length) { vscode.window.showInformationMessage('Impact Tree: there is no feedback to send. Add feedback on a change first.'); return; }
 
   const choice = await chooseAgent(vscode, o.ask);
   if (!choice) return;
 
+  // What is sent, and the review it is about, are read together after the picker, which can
+  // stay open for long. `items` is this round from here on; the store may move on.
+  const items = drafts.list();
+  if (!items.length) { vscode.window.showInformationMessage('Impact Tree: there is no feedback left to send.'); return; }
+  let repo;
+  try { repo = session.repoRoot(); } catch { vscode.window.showWarningMessage('Impact Tree: open a repository folder to send feedback.'); return; }
+  const analysisId = session.getAnalysisId();
   const store = deps.getSnapshotStore();
   const result = session.state && session.state.result;
   const source = session.state && session.state.source;
@@ -98,17 +106,26 @@ async function send(vscode, deps, o) {
     return;
   }
 
-  // The round exists now: remember it, make its snapshot the checkpoint, clear the drafts.
-  if (sent.checkpointSha) {
+  // The round exists now: retire its drafts, remember it, make its snapshot the checkpoint.
+  /** @type {string[]} What the reviewer must know went wrong after the save, as sentences. */
+  const warnings = [];
+  const retired = await drafts.retire(items);
+  if (!retired.ok || retired.warning) warnings.push('The sent drafts could not be removed from storage, so they may come back when this window is reopened; delete them then.');
+  const { checkpointSha } = sent;
+  if (checkpointSha) {
+    session.setCheckpoint(checkpointSha);
     const stored = readSentRounds(deps.workspaceState.get(ROUNDS_KEY)).rounds;
-    await deps.workspaceState.update(ROUNDS_KEY, withSentRound(stored, {
-      round: sent.round, relPath: sent.relPath, checkpointSha: sent.checkpointSha, sentAtMs: now(),
-      items: items.map((i) => ({ id: i.id, file: i.file, line: i.line, symbol: i.symbol, summary: summaryOf(i.body) })),
-    }));
-    session.setCheckpoint(sent.checkpointSha);
-    await deps.workspaceState.update('impactTree.checkpoint', sent.checkpointSha);
+    try {
+      await deps.workspaceState.update(ROUNDS_KEY, withSentRound(stored, {
+        round: sent.round, relPath: sent.relPath, checkpointSha, sentAtMs: now(),
+        items: items.map((i) => ({ id: i.id, file: i.file, line: i.line, symbol: i.symbol, summary: summaryOf(i.body) })),
+      }));
+      await deps.workspaceState.update('impactTree.checkpoint', checkpointSha);
+    } catch (e) {
+      log(`feedback: storing round ${sent.round} failed: ${errorText(e)}`);
+      warnings.push('The round and its checkpoint could not be stored, so they may be forgotten when this window is reopened.');
+    }
   }
-  await drafts.clear();
 
   let handedOff;
   let handOffOk = true;
@@ -120,19 +137,24 @@ async function send(vscode, deps, o) {
     handOffOk = false;
   }
   if (deps.telemetry) deps.telemetry.event('feedback.sent', { agent: choice.id, items: items.length, round: sent.round, ok: handOffOk });
-  const checkpointText = sent.checkpointSha
+  const checkpointText = checkpointSha
     ? ' Checkpoint set, so the next review shows only what changed since.'
     : ' No checkpoint was recorded (this window has no storage folder), so the next review cannot show what changed since.';
   // Not awaited: the message stays up while the view switches; showSent handles its own errors.
-  void showSent(vscode, `Feedback round ${sent.round} saved to ${sent.relPath}. ${handedOff}${checkpointText}`, sent.absPath, log);
+  void showSent(vscode, [`Feedback round ${sent.round} saved to ${sent.relPath}. ${handedOff}${checkpointText}`, ...warnings].join(' '), sent.absPath, { warn: warnings.length > 0, log });
 
   // A checked-out pull request is left too: the agent works on the same files on disk, and
   // what it changes is seen against the round's snapshot. Picking the pull request again
-  // reviews it against its base.
+  // reviews it against its base. A review started since the send began is not replaced.
   const shownNow = session.state && session.state.source;
-  if (sent.checkpointSha && (!shownNow || shownNow.kind === 'local' || shownNow.kind === 'checkout')) {
-    await vscode.workspace.getConfiguration('impactTree').update('mode', 'checkpoint', vscode.ConfigurationTarget.Workspace);
-    await session.refresh('checkpoint');
+  if (checkpointSha && session.isCurrentAnalysis(analysisId) && (!shownNow || shownNow.kind === 'local' || shownNow.kind === 'checkout')) {
+    try {
+      await vscode.workspace.getConfiguration('impactTree').update('mode', 'checkpoint', vscode.ConfigurationTarget.Workspace);
+      await session.refresh('checkpoint');
+    } catch (e) {
+      log(`feedback: showing the changes since round ${sent.round} failed: ${errorText(e)}`);
+      vscode.window.showWarningMessage(`Impact Tree: feedback round ${sent.round} is saved, but the view could not switch to "Since checkpoint" (${errorText(e)}).`);
+    }
   }
   if (deps.afterSend) deps.afterSend();
   await offerPointer(vscode, deps, repo, o);
@@ -153,7 +175,7 @@ function reviewedLabel(source, mode) {
 
 /**
  * Snapshot, then file. A snapshot whose file could not be written is removed again.
- * @param {{ repo: string, store: any, items: FeedbackItem[], branch: string|null, reviewed: string, now?: () => number }} o
+ * @param {{ repo: string, store: any, items: readonly FeedbackItem[], branch: string|null, reviewed: string, now?: () => number }} o
  *   `now` dates the round, in epoch milliseconds; omitted: Date.now.
  */
 async function saveRound({ repo, store, items, branch, reviewed, now = realClock.now }) {
@@ -276,10 +298,11 @@ async function chooseReviewAgent(vscode) {
   return pick.id;
 }
 
-/** @param {any} vscode @param {string} message @param {string} absPath @param {(m: string) => void} log */
-async function showSent(vscode, message, absPath, log) {
+/** @param {any} vscode @param {string} message @param {string} absPath @param {{ warn: boolean, log: (m: string) => void }} o */
+async function showSent(vscode, message, absPath, { warn, log }) {
   try {
-    const open = await vscode.window.showInformationMessage(`Impact Tree: ${message}`, 'Open file');
+    const text = `Impact Tree: ${message}`;
+    const open = await (warn ? vscode.window.showWarningMessage(text, 'Open file') : vscode.window.showInformationMessage(text, 'Open file'));
     if (open === 'Open file') await vscode.window.showTextDocument(vscode.Uri.file(absPath));
   } catch (e) {
     log(`feedback: showing the sent message failed: ${errorText(e)}`);

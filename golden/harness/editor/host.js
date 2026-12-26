@@ -99,8 +99,11 @@ const rowNamed = async (name) => {
 };
 
 // ---- the review diff and its comments ------------------------------------------------------
-/** The comments that go to GitHub, by the name a person sees in the editor's Comments view. */
-const controller = () => editor.controllers.find((/** @type {any} */ c) => /GitHub/.test(c.label)) || notYet('no comment controller');
+/** Whose comments the actions below are about, by the name a person sees in the editor's Comments view: GitHub's, until `commentsOf`. */
+let about = 'GitHub';
+const controller = () => editor.controllers.find((/** @type {any} */ c) => c.label.includes(about)) || notYet(`no comment controller "${about}"`);
+/** What the editor remembers for the extension in this workspace: `now` in the window, `kept` after a restart. */
+const remembered = { now: new Map(), kept: '[]', refuses: false };
 const sideOf = (/** @type {any} */ uri) => editor.sides.get(uri.toString()) || { path: uri.path, side: '?' };
 const lines = (/** @type {any} */ range) => (range.start.line === range.end.line ? `${range.start.line + 1}` : `${range.start.line + 1}-${range.end.line + 1}`);
 const bodyOf = (/** @type {any} */ c) => (typeof c.body === 'string' ? c.body : c.body.value);
@@ -126,9 +129,14 @@ const pressed = (/** @type {string|null} */ problem) => { if (problem) notYet(pr
 
 /** @type {Record<string, (args: any) => any>} */
 const ops = {
-  async start({ github, impl, root, storage, settings, signedIn, scopes, token }) {
+  /** `reopen`: the same workspace after a restart, with what the editor had kept. `storage` null: an editor that gives the extension no folder. */
+  async start({ github, impl, root, storage, settings, signedIn, scopes, token, reopen }) {
     editor.reset();
     boxes = [];
+    about = 'GitHub';
+    if (!reopen) remembered.kept = '[]';
+    remembered.now = new Map(JSON.parse(remembered.kept));
+    remembered.refuses = false;
     globalThis.fetch = windowFetch(github);
     process.chdir(root);
     const manifest = JSON.parse(fs.readFileSync(path.join(impl, 'package.json'), 'utf8'));
@@ -137,10 +145,16 @@ const ops = {
     /** @param {Map<string, any>} held */
     const memento = (held = new Map()) => ({ get: (/** @type {string} */ k, /** @type {any} */ d) => (held.has(k) ? held.get(k) : d), keys: () => [...held.keys()], setKeysForSync() {},
       async update(/** @type {string} */ k, /** @type {any} */ v) { if (v === undefined) held.delete(k); else held.set(k, JSON.parse(JSON.stringify(v))); } });
-    const dir = (/** @type {string} */ name) => { const d = path.join(storage, name); fs.mkdirSync(d, { recursive: true }); return Uri.file(d); };
+    // As VS Code does: the window has the new value at once, and the promise is about writing all of it down.
+    const workspaceState = { ...memento(remembered.now), async update(/** @type {string} */ k, /** @type {any} */ v) {
+      if (v === undefined) remembered.now.delete(k); else remembered.now.set(k, JSON.parse(JSON.stringify(v)));
+      if (remembered.refuses) throw new Error('scripted: the editor could not write its storage');
+      remembered.kept = JSON.stringify([...remembered.now]);
+    } };
+    const dir = (/** @type {string} */ name) => { const d = path.join(storage || `${root}-editor`, name); fs.mkdirSync(d, { recursive: true }); return Uri.file(d); };
     /** @type {any} */
-    const context = { subscriptions: [], extensionPath: impl, extensionUri: Uri.file(impl), extensionMode: 3, extension: { id: 'golden.impact-tree', packageJSON: manifest }, workspaceState: memento(), globalState: memento(),
-      storageUri: dir('workspace'), globalStorageUri: dir('global'), logUri: dir('logs'), secrets: { get: async () => undefined, store: async () => {}, delete: async () => {}, onDidChange: () => ({ dispose() {} }) },
+    const context = { subscriptions: [], extensionPath: impl, extensionUri: Uri.file(impl), extensionMode: 3, extension: { id: 'golden.impact-tree', packageJSON: manifest }, workspaceState, globalState: memento(),
+      storageUri: storage ? dir('workspace') : undefined, globalStorageUri: dir('global'), logUri: dir('logs'), secrets: { get: async () => undefined, store: async () => {}, delete: async () => {}, onDidChange: () => ({ dispose() {} }) },
       asAbsolutePath: (/** @type {string} */ p) => path.join(impl, p), environmentVariableCollection: {} };
     // The one place the suite loads the system instead of starting it: an editor extension has no other door.
     // eslint-disable-next-line local/golden-imports
@@ -213,7 +227,7 @@ const ops = {
   window: () => ({
     messages: editor.messages.map((/** @type {any} */ m) => `${m.kind}: ${m.text}${m.detail ? ` — ${m.detail}` : ''}${m.buttons.length && m.kind !== 'pick' ? ` [${m.buttons.join(', ')}]` : ''}`),
     browser: editor.browser, tabs: editor.panels.map((/** @type {any} */ p) => p.title), focused: editor.panels.some((/** @type {any} */ p) => p.active),
-    status: editor.bars.filter((/** @type {any} */ b) => b.shown).map((/** @type {any} */ b) => words(b.text)), summary: words(viewNow().message), selected: viewNow().selection.map((/** @type {any} */ r) => words(r.label ?? r.name)),
+    clipboard: editor.clipboard, status: editor.bars.filter((/** @type {any} */ b) => b.shown).map((/** @type {any} */ b) => words(b.text)), summary: words(viewNow().message), selected: viewNow().selection.map((/** @type {any} */ r) => words(r.label ?? r.name)),
     editor: editor.active ? { ...sideOf(editor.active.document.uri), line: editor.active.selection.start.line + 1 } : null,
   }),
   document({ path: file, side }) { const d = documentOf(file, side); return { text: d.text, unsaved: d.isDirty }; },
@@ -229,6 +243,13 @@ const ops = {
   choose(label) { pressed(page().choose(label)); },
   closeTab() { if (!editor.panels[0]) notYet('no tab'); editor.panels[0].dispose(); },
   // ---- comments
+  /** Turns to the comments of the controller whose name holds `name`. */
+  commentsOf(name) {
+    if (!editor.controllers.some((/** @type {any} */ c) => c.label.includes(name))) throw new Error(`no comments of "${name}"; there are: ${editor.controllers.map((/** @type {any} */ c) => c.label).join(', ')}`);
+    about = name;
+  },
+  /** Whether the editor can write down what the extension asks it to remember. */
+  storage(/** @type {'refuses'|'works'} */ how) { remembered.refuses = how === 'refuses'; },
   threads: () => controller().threads.map(describeThread),
   /** Where a comment box can be opened. */
   async commentable({ path: file, side }) {
