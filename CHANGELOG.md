@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **A comment GitHub refuses after you moved to another pull request is no longer lost.** The error
+  said the text was still in the comment box, which had closed. It now names the pull request the
+  text was for and offers **Copy my text**: for comments, replies, edits and suggestions.
+
 ## 1.2.1 — 2026-12-23
 
 - **A pull request preview recovers from a lost connection to GitHub.** After sleep, or a VPN

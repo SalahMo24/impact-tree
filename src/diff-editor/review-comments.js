@@ -120,6 +120,9 @@ const bodyText = (body) => (typeof body === 'string' ? body : isObject(body) && 
  *   Without it, suggestions cannot be applied.
  */
 
+/** The button that saves the text of a box that is gone. */
+const COPY_TEXT = 'Copy my text';
+
 /**
  * Creates the comment controller and registers its commands.
  *
@@ -466,15 +469,30 @@ function createReviewComments(vscode, { store, getSession, repoRoot, readHead, c
   /** @param {unknown} arg @returns {any} The thread a title action or a comment box belongs to. */
   const threadOf = (arg) => (isObject(arg) && isObject(arg.thread) ? arg.thread : arg);
 
+  /** @typedef {{ owner: any, number: number|null, text: string }} Box A box being sent: its controller, its pull request, its text. */
+  /** @param {string} text @returns {Box} */
+  const boxNow = (text) => {
+    const state = store.getState();
+    return { owner: controller, number: state.kind !== 'none' && state.target ? state.target.number : null, text };
+  };
+
   /**
-   * Shows why a comment was not sent and rejects, which keeps its text in the box.
+   * Shows why a comment was not sent and rejects, which keeps its text in the box. A box closes with
+   * its pull request (`want`), so when the reviewer has left that one, the text is offered to copy.
    * @param {string} what What failed, as "could not <what>".
    * @param {string} why
+   * @param {Box} box
    * @returns {never}
    */
-  function notSent(what, why) {
-    const message = `Impact Tree: could not ${what} — ${why}. Your text is still in the comment box.`;
-    showError(message);
+  function notSent(what, why, box) {
+    if (box.owner === controller) {
+      const message = `Impact Tree: could not ${what} — ${why}. Your text is still in the comment box.`;
+      showError(message);
+      throw new CommentNotSentError(message);
+    }
+    const message = `Impact Tree: could not ${what} (pull request #${box.number}) — ${why}. Its box closed when you left that pull request.`;
+    own(Promise.resolve(vscode.window.showErrorMessage(message, COPY_TEXT))
+      .then((answer) => (answer === COPY_TEXT ? vscode.env.clipboard.writeText(box.text) : undefined)), 'offering the text to copy');
     throw new CommentNotSentError(message);
   }
 
@@ -491,13 +509,14 @@ function createReviewComments(vscode, { store, getSession, repoRoot, readHead, c
    * @param {any} thread
    * @param {string} text
    * @param {string} what What is being sent, for the failure.
+   * @param {Box} box
    * @returns {string}
    */
-  function bodyFor(thread, text, what) {
+  function bodyFor(thread, text, what, box) {
     const draft = drafts.get(thread);
     if (!draft || !draft.callerContext) return text;
     const state = store.getState();
-    if (state.kind === 'none' || !state.target) notSent(what, 'no pull request is under review');
+    if (state.kind === 'none' || !state.target) notSent(what, 'no pull request is under review', box);
     return withCallerContext(text, draft.callerContext, state.target);
   }
 
@@ -508,15 +527,16 @@ function createReviewComments(vscode, { store, getSession, repoRoot, readHead, c
    * @param {Draft} draft
    * @param {string} text
    * @param {string} what
+   * @param {Box} box
    */
-  async function addFileComment(mode, thread, draft, text, what) {
+  async function addFileComment(mode, thread, draft, text, what, box) {
     const forTarget = targetKey();
     const ctx = await contextNow();
     const at = ctx && documentSide(thread.uri, ctx);
-    if (forTarget !== targetKey()) notSent(what, 'the pull request changed while this comment was being sent');
-    if (!ctx || !at || at.path !== draft.relPath) notSent(what, 'this document is not a side of the pull request under review');
-    const result = await store.addFileComment({ path: draft.relPath, body: bodyFor(thread, text, what), mode });
-    if (!result.ok) notSent(`${what} on ${draft.relPath}`, result.error.message);
+    if (forTarget !== targetKey()) notSent(what, 'the pull request changed while this comment was being sent', box);
+    if (!ctx || !at || at.path !== draft.relPath) notSent(what, 'this document is not a side of the pull request under review', box);
+    const result = await store.addFileComment({ path: draft.relPath, body: bodyFor(thread, text, what, box), mode });
+    if (!result.ok) notSent(`${what} on ${draft.relPath}`, result.error.message, box);
     thread.dispose();
   }
 
@@ -531,25 +551,26 @@ function createReviewComments(vscode, { store, getSession, repoRoot, readHead, c
     const reply = replyOf(arg) || suggestionOf(arg);
     if (!reply || isBlank(reply.text)) return;
     const { thread, text } = reply;
+    const box = boxNow(text);
     const forTarget = targetKey();
     const what = { startReview: 'start a review with this comment', commentNow: 'post this comment', addToReview: 'add this comment to your review' }[mode];
     const draft = drafts.get(thread);
-    if (draft && draft.fileLevel) { await addFileComment(mode, thread, draft, text, what); return; }
-    if (!thread.range) notSent(what, 'it is not on a line');
+    if (draft && draft.fileLevel) { await addFileComment(mode, thread, draft, text, what, box); return; }
+    if (!thread.range) notSent(what, 'it is not on a line', box);
     const startLine = thread.range.start.line + 1, line = thread.range.end.line + 1;
     const where = startLine === line ? `line ${line}` : `lines ${startLine}–${line}`;
     const ctx = await contextNow();
     const at = ctx && documentSide(thread.uri, ctx);
-    if (forTarget !== targetKey()) notSent(what, 'the pull request changed while this comment was being sent');
+    if (forTarget !== targetKey()) notSent(what, 'the pull request changed while this comment was being sent', box);
     const document = (vscode.workspace.textDocuments || []).find((/** @type {any} */ d) => d.uri.toString() === thread.uri.toString());
-    if (thread.uri.scheme === 'file' && (!document || document.isDirty)) notSent(what, 'the checkout document has unsaved changes');
-    if (!ctx || !at) notSent(what, 'this document is not a side of the pull request under review');
+    if (thread.uri.scheme === 'file' && (!document || document.isDirty)) notSent(what, 'the checkout document has unsaved changes', box);
+    if (!ctx || !at) notSent(what, 'this document is not a side of the pull request under review', box);
     if (!acceptsComment(ctx, at, startLine, line)) {
-      notSent(what, `${where} of ${at.path}${at.side === 'LEFT' ? ' (base)' : ''} are not all in one hunk of the pull request's diff, where GitHub takes comments`);
+      notSent(what, `${where} of ${at.path}${at.side === 'LEFT' ? ' (base)' : ''} are not all in one hunk of the pull request's diff, where GitHub takes comments`, box);
     }
-    const body = bodyFor(thread, text, what);
+    const body = bodyFor(thread, text, what, box);
     const result = await store.addComment({ path: at.path, side: at.side, line, ...(startLine < line ? { startLine } : {}), body, mode });
-    if (!result.ok) notSent(`${what} on ${at.path} ${where}`, result.error.message);
+    if (!result.ok) notSent(`${what} on ${at.path} ${where}`, result.error.message, box);
     // The store has reloaded, so the thread is drawn from GitHub's data; the draft goes.
     thread.dispose();
   }
@@ -558,12 +579,13 @@ function createReviewComments(vscode, { store, getSession, repoRoot, readHead, c
   async function reply(arg) {
     const r = replyOf(arg);
     if (!r || isBlank(r.text)) return;
+    const box = boxNow(r.text);
     const data = reviewDataOf(store.getState());
     const what = data && data.pendingReview ? 'add this reply to your review' : 'post this reply';
     const threadId = threadIds.get(r.thread);
-    if (!threadId) notSent(what, 'the thread is no longer shown; refresh and try again');
-    const result = await store.reply({ threadId, body: bodyFor(r.thread, r.text, what) });
-    if (!result.ok) notSent(what, result.error.message);
+    if (!threadId) notSent(what, 'the thread is no longer shown; refresh and try again', box);
+    const result = await store.reply({ threadId, body: bodyFor(r.thread, r.text, what, box) });
+    if (!result.ok) notSent(what, result.error.message, box);
   }
 
   /** @param {unknown} arg The draft thread, from its title action. */
@@ -746,8 +768,9 @@ function createReviewComments(vscode, { store, getSession, repoRoot, readHead, c
     const thread = isObject(arg) ? commentThreads.get(arg) : undefined;
     const text = isObject(arg) ? bodyText(arg.body) : null;
     if (!commentId || !thread || text === null || isBlank(text)) return;
+    const box = boxNow(text);
     const result = await store.editComment({ commentId, body: text });
-    if (!result.ok) notSent('save your edit', result.error.message);
+    if (!result.ok) notSent('save your edit', result.error.message, box);
     // The store has reloaded; until the thread is drawn from that, show the new text.
     const comment = /** @type {any} */ (arg);
     comment.body = markdown(text);

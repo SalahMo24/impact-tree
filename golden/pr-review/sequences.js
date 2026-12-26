@@ -192,10 +192,10 @@ sequence('PSQ-08', 'R-MOV-3', 'a mark refused after leaving is not the second\'s
   ...to(7), then('back', { github: { writes: 0 }, tree: { 'cart.ts': '[x] 2/2' } })]);
 sequence('PSQ-09', 'R-MOV-3', 'comments and answers being sent land where they were written; one that waited is not sent', two({ threads: [WHY] }, { threads: [thread('Eight')] }), 'diff', [
   fault('resolveReviewThread', 'hold', 1), onThread('Why', 'Resolve conversation'), send('Reply', 'Too late', 'Why'), ...to(8), CART_DIFF, RELEASE,
-  then('released', { drawn8: CART, github: { writes: 1, threads: [{ resolved: true, comments: ['bob: Why 0.9?'] }], second: { writes: 0 } }, window: said(/^error: Impact Tree: could not post this reply — /) }),
+  then('released', { drawn8: CART, github: { writes: 1, threads: [{ resolved: true, comments: ['bob: Why 0.9?'] }], second: { writes: 0 } }, window: said(/^error: Impact Tree: could not post this reply \(pull request #7\) — /) }),
   ...to(7), CART_DIFF, then('back', { drawn: CART }), fault('addPullRequestReview', 'hold', 1), box(26), send('Comment now', 'Seven'), ...to(8), CART_DIFF, RELEASE,
   then('the comment', { drawn8: CART, github: { threads: [{}, { line: 26, comments: ['rev: Seven'] }], second: { writes: 0 } } }), ...to(7), CART_DIFF, fault('addPullRequestReview', `hold, then ${REFUSED}`, 1), box(4), send('Comment now', 'Lost'), ...to(8), CART_DIFF, RELEASE,
-  then('refused', { drawn8: CART, github: { pending: null, threads: { length: 2 }, second: { writes: 0 } }, window: said(/^error: Impact Tree: could not post this comment on src\/cart\.ts line 4 — .*scripted trouble/) })]);
+  then('refused', { drawn8: CART, github: { pending: null, threads: { length: 2 }, second: { writes: 0 } }, window: said(/^error: Impact Tree: could not post this comment on src\/cart\.ts line 4 \(pull request #7\) — .*scripted trouble/) })]);
 for (const [id, name, answers, from] of /** @type {Array<[string, string, string[], any]>} */ ([['PSQ-10', 'previews', ['Preview impact'], 'diff'], ['PSQ-11', 'checkouts, where both show the same files', CHECK_OUT, 'checkoutDiff']])) {
   sequence(id, 'R-MOV-4', `an open box, an open edit and an unsent suggestion do not move along: ${name}`, two({ threads: [MINE] }, { threads: [thread('Eight', { line: 26 })] }), from, [
     box(4), edit('Mine'), ['select', { path: CART, from: 26, to: 26 }], ['editorAction', 'Suggest change'], then('three open', { threads: { length: 3 } }), ...to(8, answers), CART_DIFF, then('left', { drawn8: CART, github: { writes: 0, second: { writes: 0 } } }),
@@ -214,5 +214,16 @@ sequence('PSQ-15', 'R-MOV-3', 'the window closed: the mark being sent lands, tho
   fault('markFileAsViewed', 'hold', 1), tick('cart.ts'), tick('price.ts'), ['reopen'], RELEASE, then('opened again', { github: { viewed: { [CART]: 'VIEWED', 'src/price.ts': ABSENT }, writes: 1 }, window: { tabs: [] } })]);
 sequence('PSQ-16', 'R-TAB-3', 'Refresh pressed again while one runs: the first one\'s failure is not shown', shop({ threads: [WHY] }), 'diff', [
   fault('reviewThreads', `hold, then ${REFUSED}`, 1), refresh, github({ pr: { title: 'Bigger discount' } }), ['palette', 'Refresh'], RELEASE, then('refreshed', { drawn: CART, page: { shows: ['Bigger discount #7'], hides: ['scripted trouble'] }, saysNothing: true })]);
+/** What is said of a text whose box is gone, and what was copied. @param {string} at @param {string} what @param {string[]} clipboard */
+const lost = (at, what, clipboard) => then(at, { drawn8: CART, github: { second: { writes: 0 } }, window: { clipboard, ...said(new RegExp(`^error: Impact Tree: could not ${what} \\(pull request #7\\) — .*\\. Its box closed when you left that pull request\\. \\[Copy my text\\]$`)) } });
+/** @type {Step} */ const COPY = ['answers', ['Copy my text']];
+sequence('PSQ-17', 'R-MOV-6', 'refused after leaving: a comment, a reply, an edit and a suggestion can each be copied', two({ threads: [WHY, thread('Mine', { line: 26, comments: [{ body: 'Mine' }] })] }), 'diff', [
+  fault('addPullRequestReview', `hold, then ${REFUSED}`, 1), box(4), send('Comment now', 'One\n\ntwo'), ...to(8), CART_DIFF, COPY, RELEASE, lost('a comment', 'post this comment on src/cart\\.ts line 4', ['One\n\ntwo']),
+  ...to(7), CART_DIFF, fault('resolveReviewThread', 'hold', 1), onThread('Why', 'Resolve conversation'), send('Reply', 'Marketing', 'Why'), COPY, ...to(8), CART_DIFF, RELEASE, lost('a reply that waited', 'post this reply', ['One\n\ntwo', 'Marketing']),
+  ...to(7), CART_DIFF, fault('updatePullRequestReviewComment', `hold, then ${REFUSED}`, 1), edit('Mine'), onComment('Mine', 'Save', 'Better'), ...to(8), CART_DIFF, COPY, RELEASE, lost('an edit', 'save your edit', ['One\n\ntwo', 'Marketing', 'Better']),
+  ...to(7), CART_DIFF, fault('addPullRequestReview', `hold, then ${REFUSED}`, 1), ['select', { path: CART, from: 3, to: 3 }], ['editorAction', 'Suggest change'], onComment('```suggestion', 'Comment now', suggestion('x')), ...to(8), CART_DIFF, RELEASE, lost('a suggestion, not copied', 'post this comment on src/cart\\.ts line 3', ['One\n\ntwo', 'Marketing', 'Better'])]);
+sequence('PSQ-18', 'R-MOV-6', 'the same when the pull request was left for local changes', two(), 'checkoutDiff', [
+  fault('addPullRequestReview', `hold, then ${REFUSED}`, 1), box(4), send('Start review', 'Seven'), ['clickRow', 'Review something else…'], ['clickRow', 'Branch vs base'], COPY, RELEASE,
+  then('refused', { github: { pending: null, threads: [] }, window: { clipboard: ['Seven'], ...said(/^error: .*\(pull request #7\) — .*Its box closed/) } })]);
 
 module.exports = { sequences };

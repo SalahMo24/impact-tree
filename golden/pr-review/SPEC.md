@@ -116,6 +116,8 @@ order of independent messages are not promised. Words are, where a person decide
   in checkouts, where both show the same files.
 - **R-MOV-5** A pick given up changes nothing. One that failed says why and can be refreshed; a tab the
   reviewer closed stays closed.
+- **R-MOV-6** A comment, reply, edit or suggestion that was refused after its pull request was left, and
+  its box closed, says which pull request it was for and offers to copy the text.
 
 ## Read in the code and not covered here
 
