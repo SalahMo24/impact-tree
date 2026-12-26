@@ -5,6 +5,8 @@
 // pure; `renderFeedbackItem` turns a row into a TreeItem with the `vscode` module it is
 // handed, as tree-item-renderer does for the other rows.
 
+const { linesText } = require('./feedback-file');
+
 /** @typedef {import('./feedback-drafts').FeedbackItem} FeedbackItem */
 /**
  * @typedef {{ type: 'feedbackDraft', label: string, desc: string, tooltip: string, draftId: string,
@@ -33,7 +35,7 @@ function firstLineOf(body) {
  * @returns {string}
  */
 function placeOf(item) {
-  const where = item.line !== null ? `${item.file}:${item.line}` : item.symbol ? `${item.file} · ${item.symbol}` : item.file;
+  const where = item.line !== null ? `${item.file}${linesText(item)}` : item.symbol ? `${item.file} · ${item.symbol}` : item.file;
   return item.caller ? `${where} · about caller ${item.caller.label}` : where;
 }
 
@@ -44,7 +46,7 @@ function placeOf(item) {
  * @returns {string}
  */
 function tooltipOf(item) {
-  const lines = [`**Feedback draft** — not sent yet`, '', `\`${item.file}\`${item.line !== null ? ` line ${item.line}` : ' (whole file or change)'}`];
+  const lines = [`**Feedback draft** — not sent yet`, '', `\`${item.file}\`${item.line !== null ? (item.endLine === undefined ? ` line ${item.line}` : ` lines ${item.line}–${item.endLine}`) : ' (whole file or change)'}`];
   if (item.symbol) lines.push(`In \`${item.symbol}\``);
   if (item.caller) lines.push(`About caller \`${item.caller.label}\` at \`${item.caller.file}:${item.caller.line}\``);
   if (item.quote) {
@@ -115,7 +117,7 @@ function renderFeedbackItem(vscode, row) {
  * @param {import('./feedback-round-view').RoundView|null} view
  * @returns {{ label: string, desc: string, relPath: string, children: Array<{ type: 'feedbackRoundItem', label: string,
  *   desc: string, tooltip: string, attention: boolean, itemId: string, file: string, line: number|null,
- *   symbol: string|null, summary: string }> }|null}
+ *   endLine?: number, symbol: string|null, summary: string }> }|null}
  */
 function buildRoundGroup(view) {
   if (!view) return null;
@@ -123,7 +125,7 @@ function buildRoundGroup(view) {
     label: view.label, desc: view.description, relPath: view.relPath,
     children: view.items.map((i) => ({
       type: 'feedbackRoundItem', label: i.label, desc: i.description, tooltip: i.tooltip, attention: i.attention,
-      itemId: i.id, file: i.item.file, line: i.item.line, symbol: i.item.symbol, summary: i.item.summary,
+      itemId: i.id, file: i.item.file, line: i.item.line, endLine: i.item.endLine, symbol: i.item.symbol, summary: i.item.summary,
     })),
   };
 }

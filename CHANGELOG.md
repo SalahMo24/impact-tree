@@ -5,6 +5,10 @@
 - **A comment GitHub refuses after you moved to another pull request is no longer lost.** The error
   said the text was still in the comment box, which had closed. It now names the pull request the
   text was for and offers **Copy my text**: for comments, replies, edits and suggestions.
+- **Feedback on several lines keeps its lines.** Drag over the line numbers' edge to comment on a
+  range: the draft used to fall back to the first line, in the diff, in **Feedback to send** and in
+  the file your agent reads. It now says `file:15-18`, and a change to any of those lines counts
+  when the next review tells you whether the code changed.
 
 ## 1.2.1 — 2026-12-23
 

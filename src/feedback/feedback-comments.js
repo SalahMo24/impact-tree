@@ -37,6 +37,7 @@ const {
 } = require('./feedback-comments-model');
 const { rowCommentPlace } = require('../diff-editor/review-comments-model');
 const { MAX_QUOTE_LINES } = require('./feedback-drafts');
+const { linesText } = require('./feedback-file');
 
 const CONTROLLER_ID = 'impactTree.feedback';
 const CONTROLLER_LABEL = 'Impact Tree: feedback for your agent';
@@ -188,7 +189,7 @@ function createFeedbackComments(vscode, { drafts, getSession, getAnalysisId, isC
       const signature = JSON.stringify(spec);
       const existing = threads.get(spec.id);
       if (existing && existing.signature === signature) continue;
-      const range = new vscode.Range(spec.line - 1, 0, spec.line - 1, 0);
+      const range = new vscode.Range(spec.line - 1, 0, spec.endLine - 1, 0);
       const comment = makeComment(spec);
       if (existing) {
         existing.thread.range = range;
@@ -293,7 +294,7 @@ function createFeedbackComments(vscode, { drafts, getSession, getAnalysisId, isC
     const first = thread.range.start.line, last = thread.range.end.line;
     const line = fileLevel ? null : first + 1;
     const result = await drafts.add({
-      file: rel, line, symbol: line === null ? null : symbolAt(ctx.result, rel, line),
+      file: rel, line, ...(line !== null && last > first ? { endLine: last + 1 } : {}), symbol: line === null ? null : symbolAt(ctx.result, rel, line),
       caller: purpose ? purpose.caller : null,
       quote: fileLevel ? '' : quoteOf(document, first, last), body: text,
     });
@@ -387,7 +388,7 @@ function createFeedbackComments(vscode, { drafts, getSession, getAnalysisId, isC
     if (d) { setMode(d, vscode.CommentMode.Editing); return; }
     // Not drawn anywhere VS Code can edit it: edit the text in an input box instead.
     const body = await vscode.window.showInputBox({
-      title: `Edit feedback · ${item.file}${item.line !== null ? `:${item.line}` : ''}`, value: item.body, prompt: 'Feedback for the agent (Markdown)',
+      title: `Edit feedback · ${item.file}${linesText(item)}`, value: item.body, prompt: 'Feedback for the agent (Markdown)',
       validateInput: (/** @type {string} */ v) => (v.trim() === '' ? 'Write the feedback, or use Delete to remove the draft.' : null),
     });
     if (typeof body !== 'string') return;

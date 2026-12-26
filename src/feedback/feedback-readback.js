@@ -54,7 +54,7 @@ async function codeChangesFor({ repo, round, objectDirs, withDiffIndex, isCurren
   const out = new Map();
   for (const item of round.items) {
     const hunks = hunksByFile.has(item.file) ? hunksByFile.get(item.file) || null : null;
-    out.set(item.id, codeChangedNear({ hunks, line: item.line }));
+    out.set(item.id, codeChangedNear({ hunks, line: item.line, endLine: item.endLine }));
   }
   return out;
 }

@@ -34,6 +34,7 @@ const steps = {
   paused: (w) => soon(w, () => { if (!fs.existsSync(`${gate(w)}.reached`)) throw Object.assign(new Error('the save did not stop'), { notYet: true }); }),
   during: (w, [op, args]) => soon(w, () => w.ask(op, args)),
   async resume(w) { fs.rmSync(gate(w)); await w.quiet(); },
+  async write(w, text) { fs.writeFileSync(path.join(w.root, 'src', 'price.ts'), text); await w.act('reload', { path: 'src/price.ts' }); },
   block: (w) => fs.writeFileSync(path.join(w.root, '.impact-tree'), ''),
 };
 /** @param {Window} w @param {[string, any?]} step */
@@ -74,7 +75,7 @@ describe('sending feedback', { concurrency: WINDOWS }, () => {
       let clean = false;
       try {
         for (const s of row.when) await step(w, s);
-        const { rounds, tree, window, reopened } = row.then;
+        const { rounds, tree, threads, window, reopened } = row.then;
         if (rounds) {
           const files = roundFiles(w.root);
           expectMatch(`${where} (round files)`, files.map((text, i) => ({
@@ -82,6 +83,7 @@ describe('sending feedback', { concurrency: WINDOWS }, () => {
           })), rounds.map(() => ({ missing: [], extra: [] })));
         }
         if (tree) expectMatch(`${where} (tree)`, await w.ask('tree'), tree);
+        if (threads) expectMatch(`${where} (threads)`, await w.ask('threads'), threads);
         if (window) expectMatch(`${where} (window)`, await w.ask('window'), window);
         expectNoSecrets(where, await w.written(), SECRETS);
         if (reopened) { await w.reopen(); await w.act('palette', 'Refresh'); expectMatch(`${where} (reopened)`, await w.ask('tree'), reopened); }
