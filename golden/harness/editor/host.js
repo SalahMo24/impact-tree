@@ -232,6 +232,8 @@ const ops = {
   }),
   document({ path: file, side }) { const d = documentOf(file, side); return { text: d.text, unsaved: d.isDirty }; },
   onDisk: (file) => fs.readFileSync(path.join(editor.setup.root, file), 'utf8'),
+  /** The file changed on disk: the editor reads it again, as it does for a file without unsaved edits. */
+  reload({ path: file }) { const d = documentOf(file); d.text = fs.readFileSync(d.uri.fsPath, 'utf8'); d.version++; editor.events.change.fire({ document: d }); },
   edit({ path: file, text }) { const d = documentOf(file); d.text = text; d.version++; d.isDirty = true; editor.events.change.fire({ document: d }); },
   select({ path: file, side, from, to, whole }) { editor.show(documentOf(file, side), { selection: new Range(from - 1, 0, whole ? to : to - 1, whole ? 0 : 1) }); },
   editorActions: () => offered('editor/context', {}).map((a) => a.title),

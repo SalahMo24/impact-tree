@@ -103,7 +103,8 @@ function symbolAt(result, relPath, line) {
 /**
  * @typedef {object} DraftThreadSpec How one draft is drawn.
  * @property {string} id The draft's id.
- * @property {number} line 1-based line the thread sits on (line 1 for a whole-file draft).
+ * @property {number} line 1-based first line the thread sits on (line 1 for a whole-file draft).
+ * @property {number} endLine 1-based last line; `line` for a draft on one line.
  * @property {string} label
  * @property {string} body
  */
@@ -138,11 +139,12 @@ function draftThreadSpecs(items, relPath, lineCount) {
     .filter((i) => i.file === relPath)
     .map((i) => {
       const line = i.line === null ? 1 : Math.min(i.line, last);
+      const endLine = i.endLine === undefined ? line : Math.min(i.endLine, last);
       const moved = i.line !== null && i.line > last ? ` (line ${i.line} is past the end of the file)` : '';
-      return { id: i.id, line, label: `${draftLabel(i)}${moved}`, body: i.body, at: i.createdAtMs };
+      return { id: i.id, line, endLine, label: `${draftLabel(i)}${moved}`, body: i.body, at: i.createdAtMs };
     })
     .sort((a, b) => a.line - b.line || a.at - b.at)
-    .map(({ id, line, label, body }) => ({ id, line, label, body }));
+    .map(({ id, line, endLine, label, body }) => ({ id, line, endLine, label, body }));
 }
 
 module.exports = { isOnDisk, feedbackContextOf, headFilesOf, drawsDrafts, relPathOf, symbolAt, draftThreadSpecs, draftLabel, DRAFT_LABEL };

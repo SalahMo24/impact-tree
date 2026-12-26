@@ -7,8 +7,10 @@
 // when   steps: [action, argument]; actions of the editor window (golden/harness/editor/host.js), and
 //        `pause`   the save that a send starts stops while the round's snapshot is taken
 //        `during`  an action while it is stopped (or while a picker is open); `resume` lets it go on
+//        `write`   src/price.ts gets this text on disk
 //        `block`   a file where the feedback folder should be
 // then   rounds  per round file, in order: words it holds and words it lacks
+//        threads  the drafts drawn in the diff
 //        window, tree  as in the pull request rows
 //        reopened  the tree after the window was closed and opened again
 
@@ -30,6 +32,13 @@ const during = (steps) => steps.map((s) => ['during', s]);
 const none = { [FIRST]: ABSENT, [SECOND]: ABSENT, 'Feedback to send': ABSENT };
 const ORIGINAL = { has: ['original', 'src/price.ts'], lacks: ['another', 'revised'] };
 const handedOver = (/** @type {number} */ n) => Array.from({ length: n }, (_, i) => mentions(`-${i + 1}.md`));
+
+/** src/price.ts with a body of ten lines; `last` is on line 11. */
+const longPrice = (/** @type {string} */ last) => `export function price(n: number): number {\n${Array.from({ length: 9 }, (_, i) => `  n += ${i};\n`).join('')}  return ${last};\n}\n`;
+/** A longer src/price.ts, open in the diff, with a second draft on its lines 1 to 11. @type {Array<[string, any?]>} */
+const ADD_RANGE = [['write', longPrice('n')], ['palette', 'Refresh'], ['clickRow', 'price.ts'],
+  ['openBox', { path: 'src/price.ts', from: 1, to: 11 }], ['send', { thread: '', text: 'another', title: 'Add feedback' }]];
+const RANGE = 'src/price.ts:1-11';
 
 /** @type {Row[]} */
 const scenarios = [
@@ -62,6 +71,10 @@ const scenarios = [
     then: { rounds: [ORIGINAL], window: { tabs: ['Pull Request #7'], clipboard: handedOver(1), summary: matches(/#7/) } } },
   { id: 'SEND-14', req: 'R-SEND-8', name: 'another local review opened during the save stays on screen', when: [...SEND_PAUSED, ['during', ['clickRow', 'Review something else…']], ['during', ['clickRow', 'Branch + uncommitted']], ['resume']],
     then: { rounds: [ORIGINAL], window: { clipboard: handedOver(1), summary: matches(/^Branch \+ uncommitted/) } } },
+  { id: 'SEND-15', req: 'R-SEND-9', name: 'a draft on several lines keeps them in the diff, in the list and after a restart', when: ADD_RANGE,
+    then: { tree: { [RANGE]: 'another', [FIRST]: 'original' }, threads: someItem({ lines: '1-11', comments: [{ body: 'another' }] }), reopened: { [RANGE]: 'another' } } },
+  { id: 'SEND-16', req: 'R-SEND-9', name: 'the round names all the lines, and a change to the last of them counts', when: [...ADD_RANGE, SEND, ['write', longPrice('n * 2')], ['palette', 'Refresh']],
+    then: { rounds: [{ has: [RANGE, 'another'], lacks: [] }], tree: { [`${RANGE} · price`]: matches(/Code changed/), [`${FIRST} · price`]: matches(/No code change/) } } },
 ];
 
 module.exports = { scenarios };

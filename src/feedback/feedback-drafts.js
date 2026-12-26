@@ -24,10 +24,11 @@ const { realClock } = require('../engine/clock');
 const crypto = require('crypto');
 
 /**
- * @typedef {{ id: string, file: string, line: number|null, symbol: string|null,
+ * @typedef {{ id: string, file: string, line: number|null, endLine?: number, symbol: string|null,
  *   caller: { label: string, file: string, line: number }|null, quote: string,
  *   body: string, createdAtMs: number }} FeedbackItem
  *   `file` repo-relative, `line` one-based (null: the whole change or file),
+ *   `endLine` the last line, one-based and after `line`; absent for one line,
  *   `quote` the code the reviewer saw (at most 5 lines / 400 characters).
  *
  * @typedef {Omit<FeedbackItem, 'id'|'createdAtMs'>} NewFeedback What a new draft is made of;
@@ -107,6 +108,7 @@ function newItemProblem(input) {
   if (!isObject(input)) return 'the draft is not an object';
   if (!isRepoPath(input.file)) return 'its file is not a path inside the repository';
   if (input.line !== null && !isLine(input.line)) return 'its line is not a line number';
+  if (input.endLine !== undefined && !(input.line !== null && isLine(input.endLine) && input.endLine > input.line)) return 'its last line is not a line after its first';
   if (input.symbol !== null && (typeof input.symbol !== 'string' || input.symbol === '')) return 'its symbol is not a name';
   if (input.caller !== null) {
     const c = input.caller;
@@ -127,11 +129,14 @@ function readItem(raw) {
   if (!Number.isSafeInteger(raw.createdAtMs) || raw.createdAtMs < 0) return null;
   if (newItemProblem(raw) !== null) return null;
   return freeze({
-    id: raw.id, file: raw.file, line: raw.line, symbol: raw.symbol,
+    id: raw.id, file: raw.file, line: raw.line, ...lastLineOf(raw), symbol: raw.symbol,
     caller: raw.caller === null ? null : { label: raw.caller.label, file: raw.caller.file, line: raw.caller.line },
     quote: clampQuote(raw.quote), body: raw.body, createdAtMs: raw.createdAtMs,
   });
 }
+
+/** The `endLine` of an item over several lines, or nothing. @param {{ endLine?: number }} item */
+const lastLineOf = ({ endLine }) => (endLine === undefined ? {} : { endLine });
 
 /** @param {FeedbackItem} item @returns {FeedbackItem} */
 function freeze(item) {
@@ -256,7 +261,7 @@ function createFeedbackDrafts(memento, { log = () => {}, now = realClock.now, ne
       for (let tries = 0; items.some((i) => i.id === id) && tries < 8; tries++) id = newId();
       if (!ID_PATTERN.test(id) || items.some((i) => i.id === id)) return refuse('no free draft id could be made');
       const item = freeze({
-        id, file: input.file, line: input.line, symbol: input.symbol,
+        id, file: input.file, line: input.line, ...lastLineOf(input), symbol: input.symbol,
         caller: input.caller && { label: input.caller.label, file: input.caller.file, line: input.caller.line },
         quote: clampQuote(input.quote), body: input.body, createdAtMs: Math.max(0, Math.floor(now())),
       });

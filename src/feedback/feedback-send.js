@@ -31,7 +31,7 @@ const POINTER_KEY = 'impactTree.agentPointer';
 const errorText = (e) => (e instanceof Error ? e.message : String(e));
 
 /**
- * @typedef {{ id: string, file: string, line: number|null, symbol: string|null,
+ * @typedef {{ id: string, file: string, line: number|null, endLine?: number, symbol: string|null,
  *   caller: { label: string, file: string, line: number }|null, quote: string,
  *   body: string, createdAtMs: number }} FeedbackItem
  * @typedef {{
@@ -118,7 +118,7 @@ async function send(vscode, deps, o) {
     try {
       await deps.workspaceState.update(ROUNDS_KEY, withSentRound(stored, {
         round: sent.round, relPath: sent.relPath, checkpointSha, sentAtMs: now(),
-        items: items.map((i) => ({ id: i.id, file: i.file, line: i.line, symbol: i.symbol, summary: summaryOf(i.body) })),
+        items: items.map((i) => ({ id: i.id, file: i.file, line: i.line, ...(i.endLine === undefined ? {} : { endLine: i.endLine }), symbol: i.symbol, summary: summaryOf(i.body) })),
       }));
       await deps.workspaceState.update('impactTree.checkpoint', checkpointSha);
     } catch (e) {
