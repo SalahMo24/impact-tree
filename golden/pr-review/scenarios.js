@@ -229,6 +229,7 @@ for (const [id, title] of [['CMT-17', 'Start review'], ['CMT-18', 'Comment now']
 row('CMT-19', 'R-CMT-4', 'a comment that cannot be published is taken back whole', shop(), 'diff', [fault('submitPullRequestReview', 'refuse: scripted trouble'), box(3), send('Comment now', 'Why?')], { github: { pending: null, reviews: [], threads: [] }, box: 'Why?' });
 row('CMT-20', 'R-CMT-4', 'a review started elsewhere since is not mixed up', shop(), 'diff', [['github', { thread: pendingOn3('From the web')[0] }], box(3), send('Start review', 'Why?')], { github: { pending: { comments: 1 }, threads: [{ comments: ['rev (pending): From the web'] }] }, box: 'Why?', window: said(/one pending review/) });
 row('CMT-21', 'R-CMT-1', 'a checkout with unsaved edits takes no comment', shop(), 'checkoutDiff', [['edit', { path: CART, text: 'x\n' }]], { [`commentable ${CART}`]: [] });
+row('CMT-28', 'R-CMT-1', 'nor does one with saved changes that are not committed: its diff is not GitHub\'s', shop(), 'checkoutDiff', [['git', ['checkout', '-q', 'HEAD~1', '--', 'src/price.ts']], ['palette', 'Refresh']], { [`commentable ${CART}`]: [], tree: { 'price.ts': ABSENT } });
 row('CMT-22', 'R-CMT-2', 'a comment from a checkout lands on the head', shop(), 'checkoutDiff', [box(3), send('Start review', 'Why?')], { github: { pending: { commit: '{head}', comments: 1 }, threads: [{ path: CART, side: 'RIGHT', line: 3 }] } });
 
 row('CMT-24', 'R-CMT-3', 'a comment on a checkout edited since the box opened is not sent', shop(), 'checkoutDiff', [box(3), ['edit', { path: CART, text: 'x\n' }], send('Comment now', 'Why?')], { github: { writes: 0 }, box: 'Why?', window: said(/^error: .*unsaved changes/) });
@@ -302,4 +303,4 @@ row('VWD-12', 'R-VWD-4', 'ticks made before the review loaded stay; loading it w
 row('VWD-14', 'R-VWD-2', 'files after the first hundred are read too', { repo: MANY, github: { viewed: { 'many/f150.md': 'VIEWED' } } }, 'preview', [], { tree: { 'f150.md': matches(/^\[x\]/), 'f149.md': matches(/^\[ \]/) } });
 row('VWD-13', 'R-VWD-5', 'of 202 files ticked at once, one in flight and 200 waiting are kept, the last says it was not sent', { repo: MANY }, 'preview', [fault('markFileAsViewed', 'hold'), ['tickAll', { under: 'many', on: true }]], { tree: { 'f200.md': matches(/👁 …/), 'f201.md': matches(/^\[x\].*not synced/) } });
 
-module.exports = { scenarios, START, OPEN_CART, CART, WHY, shop, docs, pr, thread, pendingOn3, check, box, send, onThread, onComment, fault, tick, said, review, suggestion, apply, cartWith };
+module.exports = { scenarios, START, OPEN_CART, CART, WHY, shop, docs, pr, thread, pendingOn3, check, box, send, onThread, onComment, fault, tick, said, review, suggestion, apply, cartWith, PREVIEW };

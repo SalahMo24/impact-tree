@@ -1,14 +1,13 @@
 'use strict';
-// The review store when the review moves to another pull request or head while GitHub is asked;
-// the fake client answers when the test says so. Everything else about it is a golden scenario (golden/pr-review/).
+// The review store where a person cannot reach: arguments no button sends, and the moments around a new
+// analysis and a closed window. Everything else about it is a golden scenario (golden/pr-review/).
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { createPullRequestReviewStore, reviewDataOf, reviewTargetOf, ReviewStoreError } = require('../src/github/pr-review-store');
+const { createPullRequestReviewStore, reviewTargetOf, ReviewStoreError } = require('../src/github/pr-review-store');
 
 const HEAD = 'a'.repeat(40);
 const TARGET = Object.freeze({ owner: 'o', name: 'r', number: 7, headOid: HEAD });
-const OTHER = Object.freeze({ owner: 'o', name: 'r', number: 8, headOid: 'b'.repeat(40) });
 
 // ---- GitHub-shaped fixtures (the store loads through the real L2 normaliser) ----------
 
@@ -24,20 +23,11 @@ const thread = (id, over = {}, comments = [comment(id)]) => ({
 });
 const page = (nodes) => ({ nodes, pageInfo: { hasNextPage: false, endCursor: null } });
 
-/**
- * One load's answer.
- * @param {{ number?: number, threads?: object[], pending?: object|null, files?: object[], viewerDidAuthor?: boolean }} [o]
- */
-function answer({ number = 7, threads = [thread(1)], pending = null, files = [{ path: 'src/a.js', viewerViewedState: 'UNVIEWED' }], viewerDidAuthor = false } = {}) {
-  return { repository: { pullRequest: {
-    id: `PR_${number}`, number, title: 't', body: 'b', url: 'https://x', state: 'OPEN', author: null,
-    viewerDidAuthor, headRefOid: number === 8 ? OTHER.headOid : HEAD, baseRefOid: 'c'.repeat(40), headRefName: 'f', baseRefName: 'main',
-    reviewThreads: page(threads),
-    reviews: { nodes: pending ? [pending] : [] },
-    files: page(files),
-    timelineItems: { nodes: [] },
-  } } };
-}
+/** One load's answer. */
+const answer = () => ({ repository: { pullRequest: {
+  id: 'PR_7', number: 7, title: 't', body: 'b', url: 'https://x', state: 'OPEN', author: null, viewerDidAuthor: false, headRefOid: HEAD, baseRefOid: 'c'.repeat(40), headRefName: 'f', baseRefName: 'main',
+  reviewThreads: page([thread(1)]), reviews: { nodes: [] }, files: page([{ path: 'src/a.js', viewerViewedState: 'UNVIEWED' }]), timelineItems: { nodes: [] },
+} } });
 
 // ---- a GitHub client whose calls stay open until the test settles them --------------
 
@@ -54,20 +44,13 @@ const overviewAnswer = (headOid) => ({ repository: {
 
 function fakeGitHub() {
   const calls = [];
-  const overviewCalls = [];
   const waiting = [];
   return {
     calls,
-    overviewCalls,
-    /** What the overview query answers; a test replaces it. */
-    overview: (variables) => Promise.resolve(overviewAnswer(variables.headOid)),
     graphql(query, variables, options = {}) {
       // The overview follows every review load; it answers at once so each test's own
       // calls (`calls`) stay the review's and the mutations'.
-      if (/^query ImpactTreePullRequestOverview\b/.test(query)) {
-        overviewCalls.push({ variables, signal: options.signal });
-        return this.overview(variables);
-      }
+      if (/^query ImpactTreePullRequestOverview\b/.test(query)) return Promise.resolve(overviewAnswer(variables.headOid));
       let settle;
       const promise = new Promise((resolve, reject) => { settle = { resolve, reject }; });
       const call = {
@@ -90,56 +73,25 @@ function fakeGitHub() {
 // Lets the promise reactions already queued run. Not a timer: no wall-clock dependency.
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
-function setup({ target = TARGET, analysisId = 1 } = {}) {
+function setup() {
   const gh = fakeGitHub();
-  let current = { target, analysisId };
-  const logs = [];
-  const store = createPullRequestReviewStore({
-    gh, getTarget: () => current.target, getAnalysisId: () => current.analysisId, log: (m) => logs.push(m),
-  });
+  let analysisId = 1;
+  const store = createPullRequestReviewStore({ gh, getTarget: () => TARGET, getAnalysisId: () => analysisId, log: () => {} });
   const changes = [];
   store.onDidChange((c) => changes.push(c));
-  return {
-    gh, store, changes, logs,
-    /** A new analysis, optionally of a different target. */
-    move(next = {}) { current = { ...current, ...next, analysisId: current.analysisId + 1 }; store.sync(); },
-    /** A new analysis the store has not been told about yet. */
-    bumpGenerationQuietly() { current = { ...current, analysisId: current.analysisId + 1 }; },
-  };
+  return { gh, store, changes, /** A new analysis the store has not been told about yet. */ bumpGenerationQuietly() { analysisId++; } };
 }
 
-/** A store showing the review loaded from `fixture`. */
-async function ready(fixture = answer(), options) {
-  const env = setup(options);
+/** A store showing a loaded review. */
+async function ready() {
+  const env = setup();
   env.store.sync();
-  (await env.gh.call(0)).resolve(fixture);
+  (await env.gh.call(0)).resolve(answer());
   await settle();
   assert.equal(env.store.getState().kind, 'ready');
   env.changes.length = 0;
   return env;
 }
-
-test('a load superseded by a target change is aborted and its late answer discarded', async () => {
-  const { gh, store, changes, move } = setup();
-  store.sync();
-  const stale = await gh.call(0);
-  move({ target: OTHER });
-  assert.equal(stale.signal.aborted, true);
-  assert.deepEqual(store.getState(), { kind: 'loading', target: OTHER, previous: null });
-  const fresh = await gh.call(1);
-  assert.equal(fresh.variables.number, 8);
-  changes.length = 0;
-
-  stale.resolve(answer({ number: 7 }));           // a client that ignored its signal
-  await settle();
-  assert.equal(store.getState().kind, 'loading');
-  assert.deepEqual(changes, []);
-
-  fresh.resolve(answer({ number: 8 }));
-  await settle();
-  assert.equal(store.getState().kind, 'ready');
-  assert.equal(reviewDataOf(store.getState()).pr.number, 8);
-});
 
 test('a load answered after the analysis moved on publishes nothing, and the next sync reloads', async () => {
   const { gh, store, changes, bumpGenerationQuietly } = setup();
@@ -155,33 +107,6 @@ test('a load answered after the analysis moved on publishes nothing, and the nex
   (await gh.call(1)).resolve(answer());
   await settle();
   assert.equal(store.getState().kind, 'ready');
-});
-
-test('refresh during a load aborts it and only the newer answer is shown', async () => {
-  const { gh, store } = setup();
-  store.sync();
-  const first = await gh.call(0);
-  const refreshed = store.refresh();
-  assert.equal(first.signal.aborted, true);
-  first.resolve(answer({ threads: [] }));
-  (await gh.call(1)).resolve(answer());
-  await refreshed;
-  assert.equal(reviewDataOf(store.getState()).threads.length, 1);
-});
-
-test('a mutation queued for a PR that is no longer under review is refused unsent', async () => {
-  const { gh, store, move } = await ready();
-  const first = store.setResolved({ threadId: 'T_1', resolved: true });
-  const queued = store.setViewed({ path: 'src/a.js', viewed: true });
-  const write = await gh.call(1);
-  move({ target: OTHER });
-  write.resolve({ resolveReviewThread: { thread: { id: 'T_1', isResolved: true } } });
-  assert.deepEqual(await first, { ok: true });
-  const result = await queued;
-  assert.equal(result.error.code, 'stale');
-  const load = await gh.call(2);
-  assert.equal(load.variables.number, 8);                  // the new PR's load, not the old one's reload
-  assert.equal(gh.calls.length, 3);
 });
 
 // ---- validation ---------------------------------------------------------------------
@@ -243,15 +168,3 @@ test('reviewTargetOf: PR previews and checkouts have a target, local reviews non
   assert.throws(() => reviewTargetOf({ kind: 'pr', pr }, () => null, () => 'Several remotes point at github.com (a, b).'), /Several remotes point at github.com \(a, b\)\. Its review threads cannot be loaded/);
 });
 
-test('a pushed head cannot publish review locations for the old analysis', async () => {
-  const { gh, store } = await ready();
-  const refresh = store.refresh();
-  const fixture = answer(); fixture.repository.pullRequest.headRefOid = 'b'.repeat(40);
-  (await gh.call(1)).resolve(fixture); await refresh;
-  assert.equal(store.getState().kind, 'failed');
-  assert.equal(store.getState().error.code, 'stale');
-  const refused = await store.addComment({ path: 'src/a.js', side: 'RIGHT', line: 10, body: 'x', mode: 'startReview' });
-  assert.equal(refused.ok, false);
-  assert.equal(gh.calls.length, 2);
-  store.dispose();
-});

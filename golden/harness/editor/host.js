@@ -110,8 +110,8 @@ const bodyOf = (/** @type {any} */ c) => (typeof c.body === 'string' ? c.body : 
 const threadContext = (/** @type {any} */ t) => ({ commentController: controller().id, commentThread: t.contextValue || '', commentThreadIsEmpty: t.comments.length === 0 });
 const commentContext = (/** @type {any} */ t, /** @type {any} */ c) => ({ ...threadContext(t), comment: c.contextValue || '' });
 const replies = (/** @type {any} */ t) => (t.canReply ? offered('comments/commentThread/context', threadContext(t)) : []);
-/** @param {string} file @param {'LEFT'|'RIGHT'} [side] */
-const documentOf = (file, side = 'RIGHT') => editor.documents.find((/** @type {any} */ d) => { const s = editor.sides.get(d.uri.toString()); return s && s.path === file && s.side === side; })
+/** The document of the diff opened last: another pull request's diff of the file may still be open behind it. @param {string} file @param {'LEFT'|'RIGHT'} [side] */
+const documentOf = (file, side = 'RIGHT') => [...editor.sides].reverse().filter(([, s]) => s.path === file && s.side === side).map(([uri]) => editor.documents.find((/** @type {any} */ d) => d.uri.toString() === uri)).find(Boolean)
   || notYet(`${file} (${side}) is not open in the review diff`);
 const describeThread = (/** @type {any} */ t) => ({
   path: sideOf(t.uri).path, side: sideOf(t.uri).side, lines: lines(t.range), label: t.label ?? null, open: t.collapsibleState === 1,

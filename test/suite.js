@@ -135,7 +135,6 @@ const SUITE = [
   { file: 'test/feedback-tree.test.js', tier: 'quick' },  // 4.5s
   { file: 'test/review-threads.test.js', tier: 'quick' },  // 0.2s
   { file: 'test/review-threads-details.test.js', tier: 'quick' },  // 2.3s
-  { file: 'test/viewed-sync.test.js', tier: 'quick' },  // 0.2s
   { file: 'test/outside-functions.test.js', costS: 2.0, tier: 'full' },  // 20.3s
   { file: 'test/test-reach.test.js', tier: 'full' },  // 11.2s
   { file: 'test/test-reach-view.test.js', tier: 'quick' },  // 0.2s
@@ -196,7 +195,7 @@ const SUITE = [
  * The number of development (non-golden) entries in SUITE. It only goes down: a new test file goes
  * into a golden area (golden/<area>/*.golden.test.js), never into SUITE as a development test.
  */
-const DEVELOPMENT_FILES = 153;
+const DEVELOPMENT_FILES = 152;
 
 /**
  * Files in test/ that are deliberately not suite entries, with the reason. Each name is relative to test/.
