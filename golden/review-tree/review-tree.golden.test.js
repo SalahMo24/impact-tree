@@ -27,9 +27,10 @@ function write(root, files) {
 }
 
 /** @param {import('./reviews').Review} review */
-async function open({ base, change, pull, beside, settings, then = [] }) {
+async function open({ base, change, pull, fault, beside, settings, then = [] }) {
   const w = await openWindow({ repo: { base, change }, settings: { 'impactTree.mode': 'working', ...settings } });
   try {
+    if (fault) w.github.fault(fault);
     if (pull) { await w.act('answers', ['Preview impact']); await w.act('clickRow', '#7'); } else {
       const git = (/** @type {string[]} */ ...args) => execFileSync('git', ['-C', w.root, ...args], { stdio: 'ignore' });
       if (beside) git('checkout', '-qb', 'work');
