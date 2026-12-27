@@ -74,7 +74,7 @@ function press(id, ...args) {
 // ---- the Review view -----------------------------------------------------------------------
 const words = (/** @type {any} */ s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 const viewNow = () => editor.views.get('impactTree.sources') || notYet('the Review view is not there');
-/** Every row, in order, as drawn. @returns {Promise<Array<{ row: any, item: any, label: string, desc: string, under: string }>>} */
+/** Every row, in order, as drawn. @returns {Promise<Array<{ row: any, item: any, label: string, desc: string, under: string, depth: number }>>} */
 async function rows() {
   const { provider } = viewNow();
   /** @type {any[]} */
@@ -84,13 +84,16 @@ async function rows() {
       const item = await provider.getTreeItem(row);
       const label = words(typeof item.label === 'string' ? item.label : item.label?.label ?? path.basename(item.resourceUri?.path || ''));
       if (item.contextValue === 'spacer') continue;
-      out.push({ row, item, label, desc: words(item.description), under });
+      out.push({ row, item, label, desc: words(item.description), under, depth });
       if (item.collapsibleState && depth < 9) await walk(row, `${under}${label}/`, depth + 1);
     }
   };
   await walk(undefined, '', 0);
   return out;
 }
+/** A row's colour by what the editor's theme means by it. @param {any} item */
+const colourOf = (item) => { const c = item.iconPath?.color?.id || ''; return /error/i.test(c) ? 'red ' : /warning/i.test(c) ? 'amber ' : c ? `${c} ` : ''; };
+const lineOf = (/** @type {any} */ { item, label, desc }) => `${colourOf(item)}${label}${desc ? ` | ${desc}` : ''}${item.collapsibleState === 2 ? ' v' : ''}`;
 /** @param {string} name a row's label, or `above > label` for the one under another row */
 const rowNamed = async (name) => {
   const [label, above] = name.split(' > ').reverse();
@@ -211,6 +214,24 @@ const ops = {
   think() { editor.slow = true; },
   /** Each row's own words by its label; the first of two rows with one label. */
   async tree() { return Object.fromEntries((await rows()).reverse().map((r) => [r.label, r.item.checkboxState === undefined ? r.desc : `[${r.item.checkboxState ? 'x' : ' '}] ${r.desc}`.trim()])); },
+  /**
+   * The tree as it is read from the top: a line per row, indented by depth, `colour name | words`
+   * (red, amber or nothing); a row that starts open ends in ` v`. `under`: only what is below that row.
+   */
+  async outline({ under } = {}) {
+    const all = await rows();
+    const top = under === undefined ? null : await rowNamed(under);
+    const at = top ? `${top.under}${top.label}/` : '';
+    return all.filter((r) => r.under.startsWith(at) && r !== top).map((r) => '  '.repeat(r.depth - (top ? top.depth + 1 : 0)) + lineOf(r));
+  },
+  /** One row's own line of that. */
+  line: async (name) => lineOf(await rowNamed(name)),
+  /** What a row says when the pointer rests on it, and its status letter. */
+  async hover(name) {
+    const { item } = await rowNamed(name);
+    const marks = item.resourceUri ? editor.decorators.map((/** @type {any} */ d) => d.provideFileDecoration(item.resourceUri, { isCancellationRequested: false })).filter(Boolean) : [];
+    return { text: String(item.tooltip?.value ?? item.tooltip ?? ''), letter: marks[0]?.badge ?? null, tinted: marks.some((/** @type {any} */ m) => m.color), status: marks[0]?.tooltip ?? null };
+  },
   async rowActions(label) { const r = await rowNamed(label); return offered('view/item/context', { view: 'impactTree.sources', viewItem: r.item.contextValue || '' }).map((a) => a.title); },
   async clickRow(label) { const r = await rowNamed(label); if (!r.item.command) throw new Error(`row "${label}" does nothing`); void press(r.item.command.command, ...(r.item.command.arguments || [])); },
   async rowAction({ row, title }) { const r = await rowNamed(row); void press(pick(offered('view/item/context', { view: 'impactTree.sources', viewItem: r.item.contextValue || '' }), title).id, r.row); },
@@ -224,6 +245,8 @@ const ops = {
     if (rule && !holds(rule.when, {})) notYet(`"${title}" is not in the command palette`);
     void press(c.command);
   },
+  /** From now on the editor's TypeScript server rejects what it is asked about callers. */
+  server(/** @type {'fails'} */ how) { editor.commands.set('vscode.provideIncomingCalls', () => Promise.reject(new Error(`scripted: the server ${how}`))); },
   window: () => ({
     messages: editor.messages.map((/** @type {any} */ m) => `${m.kind}: ${m.text}${m.detail ? ` — ${m.detail}` : ''}${m.buttons.length && m.kind !== 'pick' ? ` [${m.buttons.join(', ')}]` : ''}`),
     browser: editor.browser, tabs: editor.panels.map((/** @type {any} */ p) => p.title), focused: editor.panels.some((/** @type {any} */ p) => p.active),

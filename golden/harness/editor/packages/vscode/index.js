@@ -87,6 +87,7 @@ const newWindow = () => ({
   /** @type {Map<string, any>} */ views: new Map(),
   /** @type {any[]} */ panels: [],
   /** @type {any[]} */ bars: [],
+  /** @type {any[]} */ decorators: [],
   /** @type {any} */ active: undefined,
   /** Commands under way. */ busy: 0,
   /** The person takes their time: prompts stay open until `answers`. */ slow: false, waiting: /** @type {Array<() => void>} */ ([]),
@@ -268,7 +269,7 @@ const vscode = {
       editor.views.set(id, view);
       return view;
     },
-    createWebviewPanel, registerWebviewViewProvider: () => new Disposable(() => {}), registerFileDecorationProvider: () => new Disposable(() => {}),
+    createWebviewPanel, registerWebviewViewProvider: () => new Disposable(() => {}), registerFileDecorationProvider: (/** @type {any} */ provider) => { editor.decorators.push(provider); return new Disposable(() => { editor.decorators.splice(editor.decorators.indexOf(provider), 1); }); },
     createTextEditorDecorationType: () => ({ dispose() {} }), tabGroups: { all: [], activeTabGroup: undefined, onDidChangeTabs: new EventEmitter().event },
     async showTextDocument(/** @type {any} */ what, /** @type {any} */ options) { return show(what instanceof Uri ? await openTextDocument(what) : what, options); },
   },

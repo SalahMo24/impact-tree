@@ -100,15 +100,11 @@ const SUITE = [
   { file: 'test/pr-search.test.js', tier: 'quick' },
   { file: 'test/pr-search-command.test.js', tier: 'quick' },
   { file: 'test/tier-a-view.test.js', tier: 'quick' },  // 0.2s
-  { file: 'test/tree-grouping.test.js', tier: 'quick' },  // 0.2s
   { file: 'test/tree-characterization.test.js', tier: 'quick' },  // 0.2s
   { file: 'test/agent-bridge.test.js', tier: 'quick' },
   { file: 'test/agent-bridge-wiring.test.js', tier: 'quick' },
-  { file: 'test/tree-grouping-rules.test.js', tier: 'quick' },  // 0.2s
   { file: 'test/tree-row-models.test.js', tier: 'quick' },  // 0.2s
   { file: 'test/empty-states-and-limits.test.js', tier: 'full' },  // 8.0s
-  { file: 'test/path-tree.test.js', tier: 'quick' },  // 0.1s
-  { file: 'test/folder-tree.test.js', tier: 'quick' },  // 0.1s
   { file: 'test/review-tree-model.test.js', tier: 'quick' },  // 0.5s
   { file: 'test/feedback-file.test.js', tier: 'quick' },  // 0.3s
   { file: 'test/vocabulary.test.js', tier: 'quick' },  // 0.3s
@@ -137,7 +133,6 @@ const SUITE = [
   { file: 'test/review-threads-details.test.js', tier: 'quick' },  // 2.3s
   { file: 'test/outside-functions.test.js', costS: 2.0, tier: 'full' },  // 20.3s
   { file: 'test/test-reach.test.js', tier: 'full' },  // 11.2s
-  { file: 'test/test-reach-view.test.js', tier: 'quick' },  // 0.2s
   { file: 'test/syntactic-index.test.js', tier: 'quick' },  // 1.3s
   { file: 'test/inheritance.test.js', tier: 'quick' },  // 0.9s
   { file: 'test/tier-a.test.js', tier: 'quick' },  // 0.5s
@@ -189,13 +184,14 @@ const SUITE = [
   { file: 'golden/mcp/mcp.golden.test.js', costS: 12, tier: 'golden' },  // 13s
   { file: 'golden/pr-review/pr-review.golden.test.js', costS: 10, tier: 'golden' },  // 10s
   { file: 'golden/feedback-send/feedback-send.golden.test.js', costS: 10, tier: 'golden' },
+  { file: 'golden/review-tree/review-tree.golden.test.js', costS: 6, tier: 'golden' },
 ];
 
 /**
  * The number of development (non-golden) entries in SUITE. It only goes down: a new test file goes
  * into a golden area (golden/<area>/*.golden.test.js), never into SUITE as a development test.
  */
-const DEVELOPMENT_FILES = 152;
+const DEVELOPMENT_FILES = 147;
 
 /**
  * Files in test/ that are deliberately not suite entries, with the reason. Each name is relative to test/.
