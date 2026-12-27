@@ -5,6 +5,7 @@ const { createInheritanceFilter } = require('./inheritance');
 const { isTestFile } = require('./diff');
 const { makeCqrsEdges } = require('./edges-cqrs');
 const { makeJsxEdges } = require('./edges-jsx');
+const { findValueUse } = require('./value-uses');
 const { CALLER_CODES } = require('./reason-codes');
 
 // TS reports top-level/global-scope callers (a bare `it(...)` body) with the file path
@@ -398,6 +399,12 @@ function createTsResolver(ts, componentDir, { tsconfig = 'tsconfig.json', testTs
       // References that are not calls (a function passed as a value) are a use we cannot follow.
       if (refs.count > 0) return { state: 'unknown', reason: 'referenced-as-value', codes: [CALLER_CODES.REFERENCED_AS_VALUE], callers: [], complete: false };
       return { state: 'none', callers: [], complete: true };
+    },
+    /** As `EditorCallerExtras.valueUse` (src/languages/types.js). */
+    async valueUse(file, pos, skipFile) {
+      const { refs, failed } = referencesOf(file, pos);
+      if (failed) return { reason: 'its references could not be listed', codes: [CALLER_CODES.QUERY_FAILED] };
+      return findValueUse(ts, refs, { isTestPath: isTest, skipFile, readText: (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return null; } } });
     },
     stats: () => stats,
     program: () => services[0].getProgram(),

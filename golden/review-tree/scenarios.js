@@ -18,6 +18,8 @@ const { matches } = require('../harness/expect');
 
 const RED = 'red ', AMBER = 'amber ';
 const CANNOT = '  Callers could not be loaded | refresh to retry';
+const PASSED = 'passed around as a value, so the call sites cannot be followed';
+const VALUE_ONLY = `  Callers could not be loaded | ${PASSED}`, ALSO_VALUE = `  More callers may be missing | ${PASSED}`;
 const MORE = '  More callers may be missing | refresh to retry', NO_TESTS = matches(/^ {2}Test reach unknown \| /);
 /** What a preview says below the callers it found. */
 const OUTSIDE = 'More callers may be missing | files outside the pull request are not searched';
@@ -36,10 +38,10 @@ const scenarios = [
     `${RED}valueStale | 1 of 1 caller not updated`, '  v2 | not changed · uses.ts',
     `${RED}thrower | 1 of 1 caller not updated`, '  t1 | not changed · uses.ts',
     `${RED}half | 1 of 1 caller not updated (1 edited nearby)`, `  ${AMBER}hf | changed, but not at the call · uses.ts · 2 call sites`,
-    `${AMBER}value | callers unknown`, CANNOT,
+    `${AMBER}value | callers unknown`, VALUE_ONLY,
+    `${AMBER}valueCalled | callers unknown`, '  v1 | call updated · uses.ts', ALSO_VALUE,
     'none | no callers',
-    'handled | all callers updated', '  h1 | call updated · uses.ts',
-    'valueCalled | all callers updated', '  v1 | call updated · uses.ts'] },
+    'handled | all callers updated', '  h1 | call updated · uses.ts'] },
   { id: 'VER-02', req: 'R-VER-1', name: 'the hover names what changed, both signatures and the callers to check', review: 'SIGNATURES', hover: {
     some: { has: ['required parameter changed', '2 of 3 callers were not changed on the call line', 'they still work', 'base: `(n: number) => number`', 'head: `(n: number, to: number) => number`', '- s2', '- s3', 'src/api.ts:10'], lacks: ['- s1', 'edited —'] },
     one: { has: ['1 of 1 caller was not changed', 'it still works', '- o1'] },
@@ -52,13 +54,24 @@ const scenarios = [
   { id: 'VER-07', req: 'R-VER-3', name: 'a failing language server never reads as "no callers"', review: 'FAILING', under: 'api.ts',
     tree: [`${AMBER}sign | callers unknown`, CANNOT, `${AMBER}left | deleted`, `${AMBER}body | callers unknown`, CANNOT],
     hover: { sign: { has: ['its callers could not be found', 'the server fails'], lacks: ['Nothing calls it'] }, body: { has: ['Only the body changed', 'could not be found', 'the server fails'], lacks: ['nothing calls it'] } } },
+  { id: 'VER-17', req: 'R-VER-9', name: 'every caller moved, but the function is also handed on: others may call it, so the row is amber', review: 'VALUES', rows: {
+    'api.ts': matches(/^api\.ts \| 4 need attention/), handed: `${AMBER}handed | callers unknown`, wrapped: `${AMBER}wrapped | callers unknown`, bound: `${AMBER}bound | callers unknown`, picked: `${AMBER}picked | callers unknown` }, hover: {
+    handed: { has: ['the callers found so far are updated, but more may be missing', PASSED, 'by hand'], lacks: ['Every caller'] } } },
+  { id: 'VER-18', req: 'R-VER-9', name: 'naming it in a type, a check, a comment, a tag or an export hands it to nobody', review: 'VALUES', rows: {
+    typed: 'typed | all callers updated', checked: 'checked | all callers updated', linked: 'linked | all callers updated', passedOn: 'passedOn | all callers updated',
+    Card: 'Card | all callers updated', common: 'common | all callers updated' } },
+  { id: 'VER-19', req: 'R-CAL-2', name: 'tests that were not updated are said, counted apart, and flag nothing', review: 'TESTED', rows: {
+    'Nothing to flag': 'Nothing to flag | every caller updated, or a body-only change; some tests were not updated',
+    tested: 'tested | 1 of 1 test not updated', half: 'half | 1 of 2 tests not updated', moved: 'moved | all callers updated', both: 'both | callers updated, 1 of 1 test not updated' }, hover: {
+    tested: { has: ['Only tests call it, and 1 of 1 test was not changed on the call line', 'it still passes'], lacks: ['Every caller'] },
+    both: { has: ['Every caller outside the tests was updated', '1 of 1 test was not changed'], lacks: ['Only tests'] }, half: { has: ['1 of 2 tests', 'line: t3.'] }, moved: { has: ['Every caller was updated on the call line'] } } },
   // ---- verdicts: only the inside changed
   { id: 'VER-08', req: 'R-VER-4', name: 'a change inside a function counts its callers and is not flagged for them', review: 'BODIES', under: 'api.ts', tree: [
-    `${AMBER}unused | callers unknown`, CANNOT,
+    `${AMBER}unused | callers unknown`, VALUE_ONLY,
     'single | called from 1 place', '  one | not changed · uses.ts',
     'both | called from 2 places', '  uses.ts | call updated · 2 callers · 2 call sites', '    b1 | call updated · uses.ts', '    b2 | call updated · uses.ts',
     'mixed | called from 2 places', '  uses.ts | not changed · 2 callers · 2 call sites', '    m1 | call updated · uses.ts', '    m2 | not changed · uses.ts',
-    `${AMBER}value | callers unknown`, CANNOT,
+    `${AMBER}value | callers unknown`, VALUE_ONLY,
     'valueCalled | called from 1 place', '  c1 | not changed · uses.ts'] },
   { id: 'VER-09', req: 'R-VER-4', name: 'its hover says how many callers did not change, and that this is expected', review: 'BODIES', hover: {
     single: { has: ['Only the body changed', '1 of 1 caller is unchanged, which is expected'] }, mixed: { has: ['1 of 2 callers is unchanged'] },
@@ -77,7 +90,7 @@ const scenarios = [
     hover: { rest: { has: ['optional parameter added'], lacks: ['fail loudly'] }, typed: { has: ['parameter type changed', 'base: `(n: number) => number`', 'head: `(n: 1) => number`'] }, reworded: { has: ['Only the body changed'], lacks: ['throw `'] }, retyped: { has: ["throw `new TypeError('old')`"] }, another: { has: ["throw `new Error('b')`", "throw `new Error('c')`"] } } },
   ...[['VER-15', 'SHAPES', ''], ['VER-16', 'SHAPES_PULL', ' · tests ?']].map(([id, review, tests]) => ({ id, req: 'R-VER-8', name: `a function inside a method, a field and a constant have callers as any function${tests && ', in a preview too'}`, review, under: 's.ts',
     tree: [['helper | in Host.run', 'Host.run'], ['field | in Host', 'Host.useField'], ['arrow', 'usesArrow']].flatMap(([row, caller]) => [`${RED}${row}${row === 'arrow' ? ' |' : ' ·'} 1 of 1 caller not updated${tests && ` — more may be missing${tests}`}`, `  ${caller} | not changed · s.ts`, ...(tests ? [`  ${OUTSIDE}`, NO_TESTS] : [])])
-      .concat([matches(/^amber default \| callers unknown/), tests ? '  No callers in this pull request | files outside the pull request are not searched' : CANNOT, ...(tests ? [NO_TESTS] : [])]) })),
+      .concat([matches(/^amber default \| callers unknown/), tests ? '  No callers in this pull request | files outside the pull request are not searched' : VALUE_ONLY, ...(tests ? [NO_TESTS] : [])]) })),
   // ---- order
   { id: 'ORD-04', req: 'R-ORD-2', name: 'worse beats more flagged, more flagged beats larger, larger beats the alphabet', review: 'RANK', under: 'Uncommitted (agent)', tree: [
     'z | 6 need attention v',
@@ -152,7 +165,7 @@ const scenarios = [
     `${AMBER}z.ts | changed, but not at the call · 2 callers · 2 call sites`, `  ${AMBER}near | changed, but not at the call · z.ts`, '  still | not changed · z.ts',
     'a.ts | not changed · 2 callers · 2 call sites', '  moved | call updated · a.ts', '  still2 | not changed · a.ts',
     matches(/top\.ts \| not changed · top\.ts$/), matches(/^ {2}Callers could not be loaded/)] },
-  { id: 'CAL-08', req: 'R-CAL-2', name: 'a call at the top of a file counts; a test alone does not flag a change', review: 'PAIRS', rows: { api: `${RED}api | 4 of 5 callers not updated (1 edited nearby)`, onlyTests: matches(/^onlyTests \|/), checks: 'checks | test · t.test.ts' }, hover: { api: { has: ['top.ts'] } } },
+  { id: 'CAL-08', req: 'R-CAL-2', name: 'a call at the top of a file counts; a test alone does not flag a change', review: 'PAIRS', rows: { api: `${RED}api | 4 of 5 callers not updated (1 edited nearby)`, onlyTests: 'onlyTests | 1 of 1 test not updated', checks: 'checks | test · t.test.ts' }, hover: { api: { has: ['top.ts'] } } },
   { id: 'CAL-09', req: 'R-CAL-1', name: 'a function that calls itself does not open again', review: 'PAIRS', under: 'again', tree: ['again | already shown above'] },
   { id: 'CAL-10', req: 'R-CAL-3', name: 'a constructor edited beside its call is amber, as any other caller', review: 'MAKERS', rows: { format: `${RED}format | 1 of 1 caller not updated (1 edited nearby)`, Maker: `${AMBER}Maker | changed, but not at the call · maker.ts` }, hover: { Maker: { has: ['may still need updating'] } } },
   { id: 'CAL-11', req: 'R-VER-1', name: 'whoever makes an object is a caller of its constructor', review: 'MAKERS', under: 'box.ts', tree: [`${RED}constructor | 1 of 1 caller not updated`, '  pack | not changed · uses.ts'], hover: { constructor: { has: ['Box.constructor', '- pack'] } } },
@@ -161,7 +174,7 @@ const scenarios = [
     hover: { single: { has: ['Tests are not searched yet', 'Find the tests that cover this review'], lacks: ['no test'] } } },
   { id: 'TST-02', req: 'R-TST-2', name: 'after the search each change says which test reaches it, how far none was found, or why it cannot tell', review: 'TESTS', under: 'api.ts', tree: [
     'covered | called from 1 place', '  checks | test · api.test.ts', '  Tested by checks',
-    `${AMBER}value | callers unknown · tests ?`, `  ${CANNOT.trim()}`, '  Test reach unknown | referenced-as-value',
+    `${AMBER}value | callers unknown · tests ?`, VALUE_ONLY, '  Test reach unknown | referenced-as-value',
     'far | called from 1 place · no test', '  up1 | not changed · api.ts', '    up2 | not changed · api.ts', '      up3 | not changed · api.ts', '        deep | test · api.test.ts', '  No test within 2 caller level(s)',
     'bare | no callers · no test', '  No test within 2 caller level(s)'],
     hover: { bare: { has: ['no test within 2 caller level(s)'], lacks: ['not searched yet'] }, value: { has: ['test reachability unknown'], lacks: ['no test within'] }, covered: { lacks: ['no test', 'not searched', 'unknown'] } } },

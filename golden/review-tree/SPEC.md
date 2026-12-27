@@ -22,6 +22,8 @@ could have found a caller.
   all moved then leave a changed signature amber, and it counts as flagged.
 - **R-VER-7** Every kind of change to what a function takes, returns or throws is named. A parameter that only
   got another name, and an error that only got another message, are changes inside the function.
+- **R-VER-9** When every caller found moved but the function is also handed on without being called, the row is
+  amber: others may call it. A type, a `typeof` check, a comment, a tag or an export hands it to nobody.
 - **R-VER-8** Functions inside methods, class fields and constants are followed like any other.
 
 **Order**
@@ -38,7 +40,8 @@ could have found a caller.
 
 **Callers**
 - **R-CAL-1** Callers are in order of path, then name. Several in one file are one row with the worst state among them. A caller already above is not opened again.
-- **R-CAL-2** Tests that call a function are shown as tests and are not counted as callers left alone.
+- **R-CAL-2** Tests that call a function are shown as tests and are not counted as callers left alone. When
+  some of them were not updated the row says how many, never that all callers were updated.
 - **R-CAL-3** A caller edited elsewhere than at the call, or at only some of its calls, is amber and says so.
 - **R-CAL-4** A review of commits does not show callers in files git does not know.
 
@@ -52,7 +55,6 @@ could have found a caller.
 - **R-SET-1** `rowDetail: inline` adds what changed to the row. With file icons a flagged row keeps its colour.
 
 Not proven here:
-- A signature whose only callers are tests that were not updated says "all callers updated" (a defect).
 - Without a tsconfig.json, one call in a constructor is counted as two callers (a defect).
 - A call at the top of a file is named by folder and file joined with a dot (`src/c.top.ts`, a defect).
 - The hover of a new function says "Only the body changed" (a defect).

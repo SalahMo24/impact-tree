@@ -30,6 +30,7 @@ const { MODE_LABELS, modeLabel } = require('../../engine/mode-labels');
 // level; a deleted row and an outside row have a level (1 and 4) but a name of their own.
 const STATE_NAMES = Object.freeze({
   levels: Object.freeze(['Callers not updated', 'Callers unknown', 'Callers updated', 'Reaches callers', 'No callers']),
+  testsLeft: 'Tests not updated',
   deleted: 'Deleted',
   outside: 'Top-level changes',
 });
@@ -91,7 +92,8 @@ const NO_SITE_EVIDENCE = { updated: [], untouched: [], unknown: [] };
 /**
  * Every surface (tree, Details, review lens) shows `text`; none leads with a glyph.
  * `unknown` marks a body-only verdict whose callers could not be found (level 3, but not fine).
- * @typedef {{ level: number, text: string, sentence: string, unknown?: boolean }} Verdict
+ * `testsLeft` marks a changed signature with tests that were not updated (level 2: not flagged).
+ * @typedef {{ level: number, text: string, sentence: string, unknown?: boolean, testsLeft?: boolean }} Verdict
  */
 
 // What the analysis could not say about a caller search, in words a reviewer can act on.
@@ -105,7 +107,7 @@ const INCOMPLETE_REASON_TEXT = {
 // The reason of a search that finished within a preview's files (resolver-syntactic.js).
 const PR_FILES_ONLY = 'pr-files-only';
 /** An incomplete search's reason in a reader's words. @param {string} reason */
-const incompleteReasonText = (reason) => (reason === PR_FILES_ONLY ? 'files outside the pull request are not searched' : reason);
+const incompleteReasonText = (reason) => (reason === PR_FILES_ONLY ? 'files outside the pull request are not searched' : INCOMPLETE_REASON_TEXT[reason] || reason);
 
 /**
  * Why a caller search could not list the callers, as a clause for a sentence.
@@ -172,6 +174,16 @@ function classifyRiskyVerdict(change, risky) {
       sentence: `${what}, ${found ? 'and the callers found so far are updated, but more may be missing' : 'but its callers could not be found'}: ${describeUnknownCallers(change)}. Check its users by hand.` };
   }
   const none = change.callerState === 'none';
+  // Tests are not counted as callers left alone, but "all updated" is not said over them.
+  const tests = (change.callers ?? []).filter((/** @type {any} */ c) => c.test);
+  const leftTests = tests.filter((/** @type {any} */ c) => c.callState !== 'updated-at-call');
+  const left = leftTests.length;
+  if (left) {
+    const of = `${left} of ${tests.length} test${tests.length === 1 ? '' : 's'}`;
+    const only = tests.length === n;
+    return { level: 2, testsLeft: true, text: `${only ? '' : 'callers updated, '}${of} not updated`,
+      sentence: `${what}. ${only ? 'Only tests call it' : 'Every caller outside the tests was updated on the call line'}, and ${of} ${left === 1 ? 'was' : 'were'} not changed on the call line: ${leftTests.slice(0, 3).map((/** @type {any} */ c) => c.label).join(', ')}${left > 3 ? ` and ${left - 3} more` : ''}. Check that ${left === 1 ? 'it still passes' : 'they still pass'}.` };
+  }
   return { level: 2, text: none ? 'no callers' : 'all callers updated',
     sentence: `${what}. ${none ? 'Nothing calls it in the code searched.' : 'Every caller was updated on the call line.'}` };
 }
@@ -264,7 +276,8 @@ const classifyWorstRowVerdict = (rows) => rows.map(classifyRowVerdict).reduce((w
  */
 const stateNameOf = (row, verdict) => (row.type === 'deleted' ? STATE_NAMES.deleted
   : row.type === 'outside' ? STATE_NAMES.outside
-    : verdict.unknown ? STATE_NAMES.levels[1] : STATE_NAMES.levels[verdict.level]);
+    : verdict.testsLeft ? STATE_NAMES.testsLeft
+      : verdict.unknown ? STATE_NAMES.levels[1] : STATE_NAMES.levels[verdict.level]);
 
 /**
  * The git status the result records for a repo-relative path, trying the path with
@@ -635,9 +648,9 @@ function buildCallerRows(classified, { ancestry, reviewParent, changedKeys, rel,
  */
 const buildIncompleteCallersRow = (reason, hasCallers) => ({
   type: 'message', icon: 'warning',
-  // Nothing failed in a preview's search, and a refresh would search the same files.
+  // Where the reason has words of its own nothing failed, and a refresh would find the same.
   label: hasCallers ? 'More callers may be missing' : reason === PR_FILES_ONLY ? 'No callers in this pull request' : 'Callers could not be loaded',
-  desc: reason === PR_FILES_ONLY ? incompleteReasonText(reason) : 'refresh to retry', tooltip: incompleteReasonText(reason),
+  desc: incompleteReasonText(reason) === reason ? 'refresh to retry' : incompleteReasonText(reason), tooltip: incompleteReasonText(reason),
 });
 
 module.exports = {

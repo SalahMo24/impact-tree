@@ -113,7 +113,8 @@ for (const f of result.findings) {
   } else if (f.callersComplete === false) {
     console.log(`      ? callers found so far are updated, but ${missingNote(f)}`);
   } else {
-    console.log(`      🟢 no callers left not updated`);
+    const testsLeft = f.callers.filter((c) => c.test && c.callState !== 'updated-at-call').length;
+    console.log(testsLeft ? `      ? ${testsLeft} test(s) that call it NOT updated in this change` : `      🟢 no callers left not updated`);
   }
 }
 

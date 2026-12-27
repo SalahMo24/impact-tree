@@ -631,7 +631,8 @@ function buildCalmRows(result, counts) {
   const incomplete = isAnalysisIncomplete(result);
   /** @type {TreeRow} */
   const calm = !incomplete
-    ? { type: 'message', icon: 'pass', label: 'Nothing to flag', desc: 'every caller updated, or a body-only change' }
+    ? { type: 'message', icon: 'pass', label: 'Nothing to flag',
+      desc: `every caller updated, or a body-only change${(result.allChanged || []).some((/** @type {any} */ c) => models.classifyChangeVerdict(c).testsLeft) ? '; some tests were not updated' : ''}` }
     : { type: 'message', icon: 'info', label: 'Nothing to flag in what was searched',
       desc: result.tierA ? 'check out and analyse for the full picture'
         : result.callersPending ? 'callers are still being resolved' : 'some callers or files could not be searched' };

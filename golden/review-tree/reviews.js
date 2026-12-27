@@ -220,8 +220,29 @@ const shapes = (/** @type {string} */ add, /** @type {string} */ param) => lines
 const SHAPES = { base: { 'src/s.ts': shapes('', '') }, change: { 'src/s.ts': shapes('', ', to: number') } };
 const SHAPES_PULL = { ...SHAPES, pull: true };
 
+const holds = (/** @type {string} */ to) => lines("import { handed, wrapped, bound, picked, drawn, typed, checked, linked, passedOn } from './api';", "import { Card } from './card';", `export const table = [handed];`, `export const later = bound.bind(null, 1);`, 'export const { a = picked } = {} as { a?: typeof picked };',
+  'export type Same = typeof typed;', "export const has = typeof checked === 'function';", '/** As {@link linked}. */', 'export const n = 1;', `export const once = wrapped(1${to}) + (wrapped)(1);`, "export { passedOn } from './api';",
+  ...['handed', 'bound', 'picked', 'typed', 'checked', 'linked', 'passedOn'].flatMap((f) => [`export function use_${f}(): number {`, `  return ${f}(1${to});`, '}']),
+  'export function page(): unknown {', `  return <Card n={1}${to ? ' to={2}' : ''}></Card>;`, '}');
+const card = (/** @type {string} */ to) => lines(`export function Card(props: { n: number${to} }): unknown {`, '  return props.n;', '}');
+const common = (/** @type {string} */ params, /** @type {string} */ to) => lines(`function common(${params}) {`, '  return n;', '}', 'function useCommon() {', `  return common(1${to});`, '}', 'module.exports = { common, useCommon };');
+const VALUED = ['handed', 'wrapped', 'bound', 'picked', 'typed', 'checked', 'linked', 'passedOn'];
+/** Every caller moved: what else is done with the function decides. */
+const VALUES = {
+  base: { 'src/api.ts': plain(...VALUED), 'src/card.tsx': card(''), 'src/holds.tsx': holds(''), 'src/common.js': common('n', ''),
+    'tsconfig.json': lines('{ "compilerOptions": { "jsx": "preserve", "allowJs": true } }') },
+  change: { 'src/api.ts': risky(...VALUED), 'src/card.tsx': card('; to: number'), 'src/holds.tsx': holds(', 2'), 'src/common.js': common('n, to', ', 2') },
+};
+
+const checks = (/** @type {string} */ to) => use('tested, half, moved, both', '../src/api') + fn('t1', 'tested(n)') + fn('t2', `half(n${to})`) + fn('t3', 'half(n)') + fn('t4', `moved(n${to})`) + fn('t5', 'both(n)');
+/** Tests that call a changed function, some of them left as they were. */
+const TESTED = {
+  base: { 'src/api.ts': plain('tested', 'half', 'moved', 'both'), 'src/uses.ts': use('both', './api') + fn('user', 'both(n)'), 'test/api.test.ts': checks('') },
+  change: { 'src/api.ts': risky('tested', 'half', 'moved', 'both'), 'src/uses.ts': use('both', './api') + fn('user', 'both(n, 1)'), 'test/api.test.ts': checks(', 1') },
+};
+
 /** Every repository has a TypeScript project, unless it says where its projects are. @type {Record<string, Review>} */
-const reviews = { BRANCH, TOPLEVEL, RANK, PAIRS, MAKERS, REACH, PARTIAL, CUT, RENAMED, KINDS, SHAPES, SHAPES_PULL, SIGNATURES, BODIES, CONTAINER, FAILING, FILES, ORDER, NAMES, CALLERS, TESTS, PREVIEW,
+const reviews = { BRANCH, TOPLEVEL, RANK, PAIRS, MAKERS, REACH, PARTIAL, CUT, RENAMED, KINDS, VALUES, TESTED, SHAPES, SHAPES_PULL, SIGNATURES, BODIES, CONTAINER, FAILING, FILES, ORDER, NAMES, CALLERS, TESTS, PREVIEW,
   SPELLED: { ...ORDER, settings: { 'impactTree.rowDetail': 'inline', 'impactTree.iconMode': 'file' } } };
 for (const r of Object.values(reviews)) if (!Object.keys(r.base).some((f) => f.endsWith('tsconfig.json'))) r.base = { ...r.base, 'tsconfig.json': lines('{}') };
 

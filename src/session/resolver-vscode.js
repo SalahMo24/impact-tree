@@ -253,6 +253,12 @@ function createVscodeResolver({
     return extras.pathEdges(file, pos);
   }
 
+  /** `EditorCallerExtras.valueUse`, for a language that has it. */
+  async function valueUse(file, pos, skipFile) {
+    const extras = extrasFor(file);
+    return extras && extras.valueUse ? extras.valueUse(file, pos, skipFile) : null;
+  }
+
   async function incoming(file, pos, withTests = true) {
     return (await incomingWithStatus(file, pos, withTests)).callers;
   }
@@ -263,6 +269,7 @@ function createVscodeResolver({
     incoming,
     incomingWithStatus,
     pathEdges,
+    valueUse,
     warmUp,
     isWarm: () => services.isWarm(),
     /**

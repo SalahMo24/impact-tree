@@ -13,6 +13,8 @@ const { makeGit } = require('../../engine/git');
 const { isTestFile } = require('../../engine/diff');
 const { realClock } = require('../../engine/clock');
 const { readTextOfOffsets } = require('../../engine/textpos');
+const { findValueUse } = require('../../engine/value-uses');
+const { CALLER_CODES } = require('../../engine/reason-codes');
 const { makeJsxEdges, referenceKindOfNode, nodeAt } = require('../../engine/edges-jsx');
 
 // What the tree view maps to "passed around as a value" (src/views/changes/tree-row-models.js);
@@ -218,6 +220,14 @@ function createTypescriptEditorExtras({ ts, services, repoRoot, trace, filterInh
     },
     // Walk-only edges for the impact walk (never callers). Absent without the compiler.
     pathEdges: ts ? ((file, pos) => jsx.pathEdges(file, pos)) : undefined,
+    async valueUse(file, pos, skipFile) {
+      if (!ts) return null;
+      const unlisted = (/** @type {string} */ why) => ({ reason: `its references could not be listed: ${why}`, codes: [CALLER_CODES.QUERY_FAILED] });
+      try {
+        const refs = await services.references(headDoc(file), pos);
+        return Array.isArray(refs) ? findValueUse(ts, refs, { isTestPath, readText: jsxProviders.readText, skipFile }) : unlisted('no answer');
+      } catch (e) { return unlisted(e instanceof Error ? e.message : String(e)); }
+    },
     async unseenUsers(file, pos) {
       if (!ts || !grep) return null;
       try {
