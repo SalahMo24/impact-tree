@@ -95,6 +95,8 @@ for (const f of result.findings) {
     console.log(`      head: ${f.headSig}`);
   }
   f.throwsAdded.forEach((t) => console.log(`      + throw ${t}`));
+  const testsLeft = f.callers.filter((c) => c.test && c.callState !== 'updated-at-call').length;
+  if (testsLeft) console.log(`      ? ${testsLeft} test(s) that call it NOT updated in this change`);
   if (f.stale.length) {
     console.log(`      🔴 ${f.stale.length} caller(s) NOT updated in this change:`);
     f.stale.slice(0, 8).forEach((s) => console.log(`         ⚠ ${s.label}   ${rel(s.file)}${s.via && s.text ? `   (${s.text})` : ''}`));
@@ -111,9 +113,9 @@ for (const f of result.findings) {
   } else if (f.callerState === 'none') {
     console.log(`      ∅ no callers found in the analysed projects`);
   } else if (f.callersComplete === false) {
-    console.log(`      ? callers found so far are updated, but ${missingNote(f)}`);
-  } else {
-    console.log(`      🟢 no callers left not updated`);
+    console.log(`      ? ${testsLeft ? '' : 'callers found so far are updated, but '}${missingNote(f)}`);
+  } else if (!testsLeft) {
+    console.log('      🟢 no callers left not updated');
   }
 }
 

@@ -40,19 +40,20 @@ test('a missing template is an error, not an empty demo', async () => {
   await assert.rejects(buildDemoRepo({ templateDir: path.join(tmp, 'nowhere'), parentDir: path.join(tmp, 'p2') }), /missing/);
 });
 
-test('the review shows the planted bug: lockRow with 2 of 5 callers not updated, 1 edited nearby', async () => {
+test('the review shows the planted bug: lockRow separates three production callers from two tests', async () => {
   const { repo } = await buildDemoRepo({ templateDir: TEMPLATE, parentDir: path.join(tmp, 'review') });
   const result = await analyze(repo, { mode: 'pr', skipForest: true, deferTestReach: true });
   const lockRow = result.allChanged.find((c) => c.label === 'lockRow');
   assert.ok(lockRow, 'lockRow is a changed symbol');
   const verdict = classifyChangeVerdict(lockRow);
   assert.equal(verdict.level, 0, 'lockRow needs attention');
-  assert.equal(verdict.text, '2 of 5 callers not updated (1 edited nearby)');
+  assert.equal(verdict.text, '2 of 3 callers not updated (1 edited nearby), 1 of 2 tests not updated');
   const states = Object.fromEntries(lockRow.callers.map((c) => [c.label, c.callState]));
   assert.equal(states.appendEntry, 'unchanged');
   assert.equal(states.renameRow, 'changed-elsewhere');
   assert.equal(states.saveSnapshot, 'updated-at-call');
   assert.equal(states.lockIsReleased, 'unchanged');
+  assert.equal(states.lockTimesOut, 'updated-at-call');
   // Nothing else competes with it for the reviewer's first look.
   const red = result.allChanged.filter((c) => classifyChangeVerdict(c).level === 0).map((c) => c.label);
   assert.deepEqual(red, ['lockRow']);

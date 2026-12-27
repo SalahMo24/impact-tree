@@ -12,16 +12,16 @@ and a caller that was left behind is red.
 ![A branch reviewed in Impact Tree: the change that can break callers is red, with the callers it left behind](images/readme/first-review.gif)
 
 ```
- [TS]  lockRow          2 of 5 callers not updated        <- red: review this first
+ [TS]  lockRow          2 of 3 callers not updated (1 edited nearby), 1 of 2 tests not updated  <- red: review this first
  [TS]    ├ saveSnapshot   call updated
  [TS]    ├ appendEntry    not changed
  [TS]    └ renameRow      changed, but not at the call    <- amber: edited, but not here
  [🧪]    └ lockRow.test   test
 ```
 
-In the example, `lockRow` gets a timeout and now throws. Of its five callers (two are
-tests), `saveSnapshot` was updated to catch it; `appendEntry` and `renameRow` were not, and
-`renameRow` was *edited in the same pull request*, just not on the line that matters. GitHub
+In the example, `lockRow` gets a timeout and now throws. One of its two tests changed.
+Of the three production callers, only `saveSnapshot` was updated to catch it. `appendEntry` stayed unchanged.
+`renameRow` changed in the same pull request, but the call stayed the same. GitHub
 lists these files alphabetically.
 
 Impact Tree is a workbench for a human reviewing code, not a bot that posts findings. It
@@ -68,7 +68,7 @@ one establishes and where its evidence ends.
 ## What it shows
 
 ```
- [TS]  lockRow          2 of 5 callers not updated        M    <- red icon
+ [TS]  lockRow          2 of 3 callers not updated (1 edited nearby), 1 of 2 tests not updated  M    <- red icon
  [TS]    ├ saveSnapshot   call updated                      M
  [TS]    ├ appendEntry    not changed
  [TS]    └ renameRow      changed, but not at the call           <- amber icon
@@ -84,7 +84,7 @@ one establishes and where its evidence ends.
   already shown higher up
 - **Badge** — git status against the **review base** (not `HEAD`, so it stays correct on a PR)
 - **Words** — the exact state next to the name: `2 of 3 callers not updated`, `callers unknown`,
-  `caller search failed`, `all callers updated`, `called from 3 places`, `no callers`, `deleted`; on a caller,
+  `caller search failed`, `all callers updated`, `1 of 2 tests not updated`, `called from 3 places`, `no callers`, `deleted`; on a caller,
   `call updated`, `changed, but not at the call` or `not changed`
 - **Hover** — signatures before/after, added `throw`s, and the callers not updated, by name
 
@@ -130,7 +130,8 @@ until you mark it reviewed, and its tooltip and Details say why.
   the same type.
 - **Callers that only use a function as a value** (`Args: noArgsConstraint`, a function
   passed as an argument) are not counted as calls; the change reads "passed around as a
-  value, so the call sites cannot be followed".
+  value, so the call sites cannot be followed". In TypeScript a function that is both called and
+  passed on reads "callers unknown" once every caller found was updated.
 - **A method that implements an interface declared outside the repository** (such as
   `http.RoundTripper`) may have callers gopls cannot list; it reads as incomplete rather
   than "all callers updated".

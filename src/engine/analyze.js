@@ -188,6 +188,7 @@ function withoutUntrackedCallers(resolver, isUntracked, onDropped) {
       return { ...answer, rows: answer.rows.filter(keep) };
     };
   }
+  if (resolver.valueUse) wrapped.valueUse = (file, pos) => resolver.valueUse(file, pos, (f) => isUntracked({ file: f }));
   return wrapped;
 }
 
@@ -470,12 +471,16 @@ async function analyze(repo, opts = {}) {
   const deletions = {};
   const hunkHeaders = {};
   let untracked, everything, files, byLanguage, ranges;
+  /** @type {ChangedPath[]} */
+  let tests = [];
   try {
     const diffGit = diffIndex ? makeGit(repo, { objectDirs: opts.objectDirs, env: diffIndex.env }) : git;
     untracked = new Set(viaIndex ? [] : worktree.untracked);
     everything = includeUntrackedFiles(await changedFilesAsync(diffGit, base.sha, headRev, null), untracked, headRev);
     ({ files, byLanguage } = changedSourceByLanguage(everything));
-    const trackedForDiff = files.filter((f) => !f.untracked);
+    // Tests are not analysed, but whether one updated its call is read from its changed lines.
+    tests = everything.filter((f) => f.status !== 'deleted' && isSourcePath(f.path) && isTestPath(f.path));
+    const trackedForDiff = [...files, ...tests].filter((f) => !f.untracked);
     ranges = trackedForDiff.length ? await rangesForAsync(diffGit, base.sha, headRev, trackedForDiff, { deletionsOut: deletions, changesOut: hunkHeaders }) : {};
   } finally {
     if (diffIndex) diffIndex.dispose();
@@ -487,7 +492,7 @@ async function analyze(repo, opts = {}) {
   // relPath -> [[startLine, endLine], ...] of the new-side changed ranges
   const changedRanges = {};
   const tracked = files.filter((f) => !f.untracked);
-  for (const f of files) {
+  for (const f of [...files, ...tests]) {
     changedRanges[f.path] = f.untracked ? wholeFileRange(path.join(repo, f.path)) : (ranges[f.path] || []);
   }
   // The lines GitHub's diff of the same commits shows, where review comments can go.
@@ -607,6 +612,11 @@ async function analyze(repo, opts = {}) {
         c.stale = cs.callers.filter((x) => !x.test && x.callState !== 'updated-at-call');
         c.staleCallers = c.stale.length;
         c.staleChangedElsewhere = c.stale.filter((x) => x.callState === 'changed-elsewhere').length;
+        // "All callers updated" is about to be said: not when it is also passed on uncalled.
+        if (resolver.valueUse && c.callersComplete && c.callerState === 'resolved' && !c.staleCallers && c.kinds.some((k) => k.id !== 'body')) {
+          const use = await resolver.valueUse(c.file, c.namePos);
+          if (use) Object.assign(c, { callersComplete: false, callersIncompleteReason: use.reason, callersIncompleteCodes: use.codes });
+        }
         c.score = score(c);
         // Test reachability: does ANY test sit in the upward closure. Deferred by default
         // -- it only feeds one section, and computing it for every symbol multiplies the

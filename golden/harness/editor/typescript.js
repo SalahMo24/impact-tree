@@ -20,7 +20,7 @@ function typescriptServer(root, { Uri, Range, Position }) {
   const files = (dir = root) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
     if (e.name === '.git' || e.name === 'node_modules') return [];
     if (e.isDirectory()) return files(path.join(dir, e.name));
-    return /\.tsx?$/.test(e.name) ? [path.join(dir, e.name)] : [];
+    return /\.(tsx?|js)$/.test(e.name) ? [path.join(dir, e.name)] : [];
   });
   const text = (/** @type {string} */ f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : undefined);
   const start = () => {
@@ -29,7 +29,7 @@ function typescriptServer(root, { Uri, Range, Position }) {
     // eslint-disable-next-line local/golden-imports
     ts = require(path.join(root, 'node_modules', 'typescript'));
     service = ts.createLanguageService({
-      getCompilationSettings: () => ({ noLib: true }), getScriptFileNames: () => files(), getCurrentDirectory: () => root, getDefaultLibFileName: () => '',
+      getCompilationSettings: () => ({ noLib: true, allowJs: true }), getScriptFileNames: () => files(), getCurrentDirectory: () => root, getDefaultLibFileName: () => '',
       getScriptVersion: (/** @type {string} */ f) => { try { return String(fs.statSync(f).mtimeMs); } catch { return '0'; } },
       getScriptSnapshot: (/** @type {string} */ f) => { const t = text(f); return t === undefined ? undefined : ts.ScriptSnapshot.fromString(t); },
       fileExists: fs.existsSync, readFile: text,

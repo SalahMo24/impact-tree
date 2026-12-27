@@ -305,6 +305,10 @@
  *   Walk-only edges of the function whose name is at `pos` (TypeScript: the functions that
  *   pass it in a JSX attribute, src/engine/edges-jsx.js). Asked by the impact walk alone,
  *   never merged into the callers. Never rejects. Absent: the language has none.
+ * @property {(file: string, pos: number, skipFile?: (file: string) => boolean) => Promise<{ reason: string, codes: string[] }|null>} [valueUse]
+ *   Asked when callers were found and all of them updated: why others may be missing after
+ *   all (TypeScript: it is also passed around as a value), or null. Never rejects. Absent:
+ *   the language's caller answers already say it.
  * @property {(reason: string) => boolean} [retryRejected] For a caller query the server
  *   rejected (not already retryable): whether to ask it once more at once, because the
  *   language knows that rejection is transient (Java: jdtls' `-32603 Internal error` under
