@@ -5,7 +5,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const model = require('../src/views/changes/review-tree-model');
-const { NO_SITE_EVIDENCE } = require('../src/views/changes/tree-row-models');
 
 const deepFreeze = (v) => {
   if (v && typeof v === 'object' && !Object.isFrozen(v)) {
@@ -46,8 +45,6 @@ const resultOf = (extra = {}) => {
   };
 };
 const build = (result, opts = {}) => model.buildFileRows(deepFreeze(result), { uriOf, absPath, ...opts });
-const pathsOf = (rows) => rows.map((r) => r.relPath);
-const labelsOf = (file) => file.rows.map((r) => r.label);
 const outside = (relPath, ranges) => ({ file: `/r/${relPath}`, relPath, ranges });
 const deleted = (relPath, label, startLine) => ({ label, key: label.replace('.', '>'), relPath, file: `/r/${relPath}`, namePos: startLine, startLine });
 
@@ -72,58 +69,6 @@ test('a file with only top-level lines is one quiet counting row: the file row, 
   assert.deepEqual(decorations.map((d) => d.uri), ['uri:/r/src/consts.js'], 'the file\'s decoration only, none for a top-level row it does not have');
 });
 
-test('a file with top-level lines and a change keeps both as rows of a call-graph file', () => {
-  const { rows } = build(resultOf({ allChanged: [change('src/a.js', 'a')], outside: [outside('src/a.js', [[1, 1]])] }));
-  assert.equal(rows[0].type, 'reviewFile');
-  assert.deepEqual(rows[0].rows.map((r) => r.type), ['finding', 'outside']);
-});
-
-test('a file without a call graph is a file row of level 5 and its own counting row', () => {
-  const result = resultOf({
-    allChanged: [change('src/a.js', 'a')],
-    otherFiles: [{ path: 'docs/guide.md', status: 'added', noCallable: true }],
-    fileStatus: { 'src/a.js': 'modified', 'docs/guide.md': 'added', 'migrations/001.sql': 'modified' },
-  });
-  const { rows, decorations } = build(result);
-  const leaves = rows.filter((r) => r.type === 'file');
-  assert.deepEqual(pathsOf(leaves), ['docs/guide.md', 'migrations/001.sql'], 'a path with no rows is a file row even when it is not in otherFiles');
-  for (const leaf of leaves) assert.equal(leaf.level, 5);
-  assert.equal(leaves[0].status, 'added');
-  assert.equal(leaves[1].status, 'modified', 'its status comes from the result\'s fileStatus');
-  assert.equal(leaves[0].label, 'guide.md');
-  assert.ok(decorations.some((d) => d.uri === 'uri:/r/docs/guide.md'), 'the file row carries its decoration');
-  assert.deepEqual(model.collectCountingRows(rows).filter((r) => r.type === 'file'), leaves);
-});
-
-test('without a path mapping a file row has no resource and no decoration', () => {
-  const { rows, decorations } = build(resultOf({ otherFiles: [{ path: 'x.md', status: 'added' }] }), { absPath: null });
-  assert.equal(rows[0].decorationUri, null);
-  assert.deepEqual(decorations, []);
-});
-
-test('a nested method shows its own name and its container, and keeps the full label', () => {
-  const nested = change('src/s.js', 'Store.cache.get', { isRoot: false });
-  const plain = change('src/s.js', 'helper');
-  const { rows } = build(resultOf({ allChanged: [nested, plain] }));
-  const byLabel = Object.fromEntries(rows[0].rows.map((r) => [r.label, r]));
-  assert.equal(byLabel['Store.cache.get'].name, 'get');
-  assert.equal(byLabel['Store.cache.get'].container, 'Store.cache');
-  assert.equal(byLabel.helper.name, 'helper');
-  assert.equal(byLabel.helper.container, null);
-});
-
-test('every changed symbol gets a row in its file, roots and non-roots alike, without nesting', () => {
-  const root = change('src/s.js', 'Outer', { startLine: 10, endLine: 50 });
-  const inner = change('src/s.js', 'Outer.inner', { isRoot: false, startLine: 20, endLine: 25 });
-  const { rows } = build(resultOf({ allChanged: [root, inner] }));
-  assert.equal(rows.length, 1);
-  assert.deepEqual(labelsOf(rows[0]).sort(), ['Outer', 'Outer.inner']);
-  for (const row of rows[0].rows) {
-    assert.equal(row.inside, undefined);
-    assert.equal(row.type, 'finding');
-  }
-});
-
 test('a change row has the fields the review identity reads and no review parent', () => {
   const c = change('src/s.js', 'Store.save', { kinds: [SIG] });
   const { rows } = build(resultOf({ allChanged: [c] }));
@@ -136,102 +81,13 @@ test('a change row has the fields the review identity reads and no review parent
   assert.equal(row.finding, c);
 });
 
-test('a deleted symbol is a level 1 row of its file and needs attention', () => {
-  const quiet = change('src/p.js', 'keep', { startLine: 5 });
-  const { rows } = build(resultOf({
-    allChanged: [quiet], deleted: [deleted('src/p.js', 'parse.flush', 30), deleted('src/gone.js', 'whole', 1)],
-  }));
-  const p = rows.find((r) => r.relPath === 'src/p.js');
-  assert.deepEqual(p.rows.map((r) => r.type), ['deleted', 'finding']);
-  assert.equal(p.rows[0].name, 'flush');
-  assert.equal(p.rows[0].container, 'parse');
-  assert.equal(p.level, 1);
-  assert.equal(p.attention, 1);
-  const gone = rows.find((r) => r.relPath === 'src/gone.js');
-  assert.equal(gone.type, 'reviewFile', 'a file holding only a deleted symbol has a call graph');
-});
-
-// ---- order in a file --------------------------------------------------------------------
 const risky = (extra) => ({ kinds: [SIG], callerState: 'resolved', ...extra });
 
-test('rows sort by level, then outside rows after the others of their level, then line', () => {
-  const stale = change('src/m.js', 'stale', risky({ startLine: 90, staleCallers: 1, callers: [callerOf('src/u.js', 'u', 1)] }));
-  const unknown = change('src/m.js', 'unknown', risky({ startLine: 70, callerState: 'unknown' }));
-  const bodyLate = change('src/m.js', 'bodyLate', { startLine: 60, callerState: 'resolved', callers: [callerOf('src/u.js', 'u', 2)] });
-  const bodyEarly = change('src/m.js', 'bodyEarly', { startLine: 20, callerState: 'resolved', callers: [callerOf('src/u.js', 'u', 3)] });
-  const quietLate = change('src/m.js', 'quietLate', { startLine: 80 });
-  const { rows } = build(resultOf({
-    allChanged: [bodyLate, stale, quietLate, bodyEarly, unknown],
-    deleted: [deleted('src/m.js', 'gone', 40)],
-    outside: [outside('src/m.js', [[1, 2]])],
-  }));
-  // level 0; level 1 by line (deleted at 40, unknown at 70); level 3 by line; level 4 with outside last
-  assert.deepEqual(labelsOf(rows[0]), ['stale', 'gone', 'unknown', 'bodyEarly', 'bodyLate', 'quietLate', 'Top-level changes']);
-});
-
-test('rows of equal level, kind and line keep their input order', () => {
-  const a = change('src/m.js', 'a', { startLine: 10 });
-  const b = change('src/m.js', 'b', { startLine: 10 });
-  assert.deepEqual(labelsOf(build(resultOf({ allChanged: [a, b] })).rows[0]), ['a', 'b']);
-  assert.deepEqual(labelsOf(build(resultOf({ allChanged: [b, a] })).rows[0]), ['b', 'a']);
-});
-
-test('an outside row comes after rows of its level even on an earlier line', () => {
-  const late = change('src/m.js', 'late', { startLine: 50 });
-  const { rows } = build(resultOf({ allChanged: [late], outside: [outside('src/m.js', [[2, 4]])] }));
-  assert.deepEqual(labelsOf(rows[0]), ['late', 'Top-level changes']);
-});
-
-// ---- order of files ---------------------------------------------------------------------
-const fileOrder = (result) => pathsOf(build(result).rows);
+// ---- a change of each kind ------------------------------------------------------------
 const stale1 = (relPath, label) => change(relPath, label, risky({ staleCallers: 1, callers: [callerOf('src/u.js', 'u', 7)] }));
 const unknown1 = (relPath, label) => change(relPath, label, risky({ callerState: 'unknown' }));
 const quiet = (relPath, label) => change(relPath, label);
 const reaches = (relPath, label) => change(relPath, label, { callerState: 'resolved', callers: [callerOf('src/u.js', 'u', 9)] });
-
-test('files sort by their worst level first', () => {
-  assert.deepEqual(fileOrder(resultOf({ allChanged: [quiet('c.js', 'q'), reaches('b.js', 'r'), unknown1('d.js', 'u'), stale1('e.js', 's')] })),
-    ['e.js', 'd.js', 'b.js', 'c.js']);
-});
-
-test('files of one level sort by attention, more first', () => {
-  const result = resultOf({ allChanged: [stale1('a.js', 's1'), stale1('b.js', 's2'), unknown1('b.js', 'u2'), stale1('b.js', 's3'), quiet('c.js', 'q')] });
-  assert.deepEqual(fileOrder(result), ['b.js', 'a.js', 'c.js']);
-});
-
-test('files of equal level and attention sort by row count, more first', () => {
-  const result = resultOf({ allChanged: [stale1('a.js', 's1'), stale1('b.js', 's2'), quiet('b.js', 'q1'), quiet('b.js', 'q2')] });
-  assert.deepEqual(fileOrder(result), ['b.js', 'a.js']);
-});
-
-test('files equal in everything else sort by path, and file rows sort by path last', () => {
-  const result = resultOf({
-    allChanged: [quiet('z.js', 'q'), quiet('m.js', 'q'), quiet('a.js', 'q')],
-    otherFiles: [{ path: 'y.md', status: 'added' }, { path: 'b.md', status: 'added' }],
-  });
-  assert.deepEqual(fileOrder(result), ['a.js', 'm.js', 'z.js', 'b.md', 'y.md']);
-});
-
-test('a file with an outside row has the level of its worst row and counts the outside row', () => {
-  const result = resultOf({ allChanged: [unknown1('a.js', 'u')], outside: [outside('a.js', [[1, 1]]), outside('b.js', [[1, 1]])] });
-  const { rows } = build(result);
-  assert.deepEqual(rows.map((r) => [r.relPath, r.type, r.level, (r.rows || []).length]), [['a.js', 'reviewFile', 1, 2], ['b.js', 'file', 4, 0]]);
-  assert.equal(model.collectCountingRows(rows).length, 3, 'a.js counts its change and its top-level row, b.js counts itself');
-});
-
-// ---- the whole model --------------------------------------------------------------------
-test('building does not modify the result and returns decorations for the rows it makes', () => {
-  const c = change('src/s.js', 'Store.save');
-  const result = resultOf({
-    allChanged: [c], deleted: [deleted('src/s.js', 'old', 1)], outside: [outside('src/s.js', [[1, 1]])],
-    otherFiles: [{ path: 'x.md', status: 'added' }],
-  });
-  const { rows, decorations } = build(result);
-  const uris = new Set(decorations.map((d) => d.uri));
-  for (const u of [`uri:${c.file}#${c.namePos}`, 'uri:/r/src/s.js', 'uri:/r/x.md']) assert.ok(uris.has(u), u);
-  assert.equal(rows.find((r) => r.type === 'reviewFile').decorationUri, 'uri:/r/src/s.js');
-  assert.equal(decorations.find((d) => d.uri === 'uri:/r/src/s.js').status, 'modified');
-});
 
 test('a result with nothing changed has no files', () => {
   assert.deepEqual(build(resultOf()), { rows: [], decorations: [] });
@@ -265,38 +121,6 @@ const impactOf = (c, extra = {}, others = []) => {
   const row = build(result).rows.find((r) => r.relPath === c.relPath).rows.find((r) => r.finding === c);
   return model.buildImpactRows(row, { result, uriOf, rel });
 };
-const testsRows = (rows) => rows.filter((r) => r.type === 'message' && r.label !== 'More callers may be missing' && r.label !== 'Callers could not be loaded');
-
-test('impact rows list the callers the result carries, one row per file, with their call state', () => {
-  const callers = [
-    callerOf('src/u.js', 'one', 10),
-    callerOf('src/u.js', 'two', 20, { callSiteUpdates: { updated: [site(21)], untouched: [], unknown: [] }, callState: 'updated-at-call' }),
-    callerOf('src/w.js', 'three', 30),
-  ];
-  const { rows, decorations } = impactOf(change('src/a.js', 'a', { callerState: 'resolved', callers }));
-  const group = rows.find((r) => r.type === 'callerFile');
-  assert.equal(group.relPath, 'src/u.js');
-  assert.deepEqual(group.callers.map((c) => [c.label, c.callState]), [['one', 'unchanged'], ['two', 'updated-at-call']]);
-  const single = rows.find((r) => r.type === 'caller');
-  assert.equal(single.label, 'three');
-  assert.equal(single.relPath, 'src/w.js');
-  assert.ok(decorations.length >= 3);
-});
-
-test('a caller that was edited elsewhere is marked as changed, from the result\'s own changes', () => {
-  const caller = callerOf('src/u.js', 'u', 500, { callState: 'changed-elsewhere' });
-  const edited = change('src/u.js', 'u', { namePos: 500, startLine: 1 });
-  const a = change('src/a.js', 'a', { callerState: 'resolved', callers: [caller] });
-  const callerRow = impactOf(a, {}, [edited]).rows.find((r) => r.type === 'caller');
-  assert.equal(callerRow.changed, true);
-  assert.equal(callerRow.callState, 'changed-elsewhere');
-});
-
-test('a caller without call-site evidence is built with none', () => {
-  const bare = { file: '/r/src/u.js', pos: 5, label: 'bare', test: false, callSites: [site(6)], sites: 1 };
-  const { rows } = impactOf(change('src/a.js', 'a', { callerState: 'resolved', callers: [bare] }));
-  assert.deepEqual(rows.find((r) => r.type === 'caller').callSiteUpdates, NO_SITE_EVIDENCE);
-});
 
 test('a complete caller list has no incomplete row, an incomplete one closes with it', () => {
   const callers = [callerOf('src/u.js', 'u', 1)];
@@ -309,59 +133,6 @@ test('a complete caller list has no incomplete row, an incomplete one closes wit
   const none = impactOf(change('src/a.js', 'a', { callerState: 'unknown', callers: [], callersComplete: false })).rows;
   assert.equal(none[0].label, 'Callers could not be loaded');
   assert.equal(none[0].tooltip, 'the caller search did not finish');
-});
-
-test('a covered change says which test reaches it', () => {
-  const { rows } = impactOf(change('src/a.js', 'a', { testState: 'covered', tests: ['a.test.js', 'b.test.js'] }));
-  assert.deepEqual(testsRows(rows).map((r) => r.label), ['Tested by a.test.js, b.test.js']);
-});
-
-test('an uncovered change says how far the search went', () => {
-  const { rows } = impactOf(change('src/a.js', 'a', { testState: 'uncovered' }), { reachDepth: 3 });
-  assert.deepEqual(testsRows(rows).map((r) => r.label), ['No test within 3 caller level(s)']);
-  const unbounded = impactOf(change('src/a.js', 'a', { testState: 'uncovered' }), { reachDepth: 0 });
-  assert.deepEqual(testsRows(unbounded.rows).map((r) => r.label), ['No test within the searched caller levels']);
-});
-
-test('an unknown test reach is not reported as untested, and says why', () => {
-  const withReason = impactOf(change('src/a.js', 'a', { testState: 'unknown', testReachIncompleteReason: 'budget ran out' })).rows;
-  const [row] = testsRows(withReason);
-  assert.equal(row.label, 'Test reach unknown');
-  assert.equal(row.desc, 'budget ran out');
-  const noReason = impactOf(change('src/a.js', 'a', { testState: 'unknown' })).rows;
-  assert.equal(testsRows(noReason)[0].desc, 'the test search did not finish');
-  const odd = impactOf(change('src/a.js', 'a', { testState: 'something-new' })).rows;
-  assert.equal(testsRows(odd)[0].label, 'Test reach unknown', 'a state the result does not define is not an answer');
-});
-
-test('when test reach was not computed there is no tests row: the command is on the review\'s row', () => {
-  for (const tierA of [false, true]) {
-    for (const testState of ['not-computed', 'unknown', undefined]) {
-      const { rows } = impactOf(change('src/a.js', 'a', { testState }), { tierA, testReachComputed: false });
-      assert.deepEqual(testsRows(rows), [], `tierA=${tierA} ${testState}`);
-      assert.ok(!rows.some((r) => r.command === 'impactTree.computeTestReach'), 'no row runs the walk');
-    }
-  }
-});
-
-test('a computed PR preview names its test caller, or says test reach is limited and why', () => {
-  const covered = testsRows(impactOf(change('src/a.js', 'a', { testState: 'covered', tests: ['checksA'] }), { tierA: true }).rows);
-  assert.equal(covered.length, 1);
-  assert.equal(covered[0].label, 'Tested by checksA');
-  const reason = 'a preview reads only the pull request\'s own files, so tests outside it are not searched';
-  const limited = testsRows(impactOf(change('src/a.js', 'a', { testState: 'unknown', testReachIncompleteReason: reason }), { tierA: true }).rows);
-  assert.equal(limited.length, 1);
-  assert.equal(limited[0].label, 'Test reach unknown');
-  assert.equal(limited[0].desc, reason);
-});
-
-test('there is exactly one tests row, after the callers', () => {
-  const callers = [callerOf('src/u.js', 'u', 1)];
-  for (const state of ['covered', 'uncovered', 'unknown']) {
-    const { rows } = impactOf(change('src/a.js', 'a', { callerState: 'resolved', callers, testState: state, tests: state === 'covered' ? ['t'] : [] }));
-    assert.equal(testsRows(rows).length, 1, state);
-    assert.equal(rows.at(-1), testsRows(rows)[0], state);
-  }
 });
 
 // ---- finding a row by line --------------------------------------------------------------

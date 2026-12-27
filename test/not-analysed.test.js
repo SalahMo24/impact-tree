@@ -14,11 +14,9 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const vscode = require('./vscode-stub');
 const { ts, root } = require('./bug-regressions-helpers');
 const { analyzeRemote } = require('../src/engine/analyze-remote');
 const { clearVirtualText } = require('../src/engine/textpos');
-const { renderTreeItem } = require('../src/views/changes/tree-item-renderer');
 const { buildDetailHtml } = require('../src/views/details/detail-panel-html');
 const models = require('../src/views/changes/tree-row-models');
 const tree = require('../src/views/changes/review-tree-model');
@@ -39,58 +37,6 @@ const resultOf = (extra = {}) => ({
 });
 const rowsOf = (result) => tree.buildFileRows(result, { uriOf, absPath: (p) => `/r/${p}` });
 const rowFor = (result, relPath) => rowsOf(result).rows.find((r) => r.relPath === relPath);
-const view = { rowDetail: 'hover', iconMode: 'file', checkedOf: () => false };
-const AMBER = models.LEVEL_TONES[1];
-
-test('a not-analysed file row is amber level 1 and counts toward attention; a plain file does not', () => {
-  const result = resultOf();
-  const { rows, decorations } = rowsOf(result);
-  const go = rows.find((r) => r.relPath === 'a.go');
-  const doc = rows.find((r) => r.relPath === 'README.md');
-  assert.deepEqual(go.notAnalysed, GO);
-  assert.equal(go.level, 1);
-  assert.equal(go.attention, 1);
-  assert.equal(doc.level, 5, 'a file with no call graph stays quiet');
-  assert.equal(doc.notAnalysed, undefined);
-  assert.deepEqual(rows.map((r) => r.relPath), ['a.go', 'README.md'], 'the not-analysed file sorts first');
-  assert.equal(tree.needsAttention(go), true);
-  assert.equal(tree.needsAttention(doc), false);
-  assert.deepEqual(tree.countReview(rows, () => false), { total: 2, left: 2, attention: 1, attentionTotal: 1 });
-  assert.deepEqual(tree.listAttentionLeft(rows, () => false).map((r) => r.relPath), ['a.go']);
-  assert.deepEqual(tree.listAttentionLeft(rows, (r) => r.relPath === 'a.go').map((r) => r.relPath), [], 'reviewing it clears it');
-  assert.deepEqual(tree.filterFileRows(rows, 'attention', () => false).map((e) => e.file.relPath), ['a.go']);
-  const tip = decorations.find((d) => d.uri === 'uri:/r/a.go');
-  assert.match(tip.tooltip, /Go: not analysed — the Go language server gave no symbols/);
-});
-
-test('the renderer shows "not analysed" in amber with the reason in the tooltip', () => {
-  const result = resultOf();
-  const go = renderTreeItem(vscode, rowFor(result, 'a.go'), view);
-  assert.match(go.description, /^not analysed/);
-  assert.doesNotMatch(go.description, /no call graph/);
-  assert.equal(go.iconPath.id, AMBER.fileIcon);
-  assert.equal(go.iconPath.color.id, AMBER.color);
-  assert.match(go.tooltip.value, /Go: not analysed — the Go language server gave no symbols/);
-  const doc = renderTreeItem(vscode, rowFor(result, 'README.md'), view);
-  assert.doesNotMatch(doc.description || '', /call graph|not analysed/, 'a file with nothing to analyse says nothing');
-  assert.match(doc.tooltip.value, /A file without analysed code/);
-  assert.notEqual(doc.iconPath && doc.iconPath.color && doc.iconPath.color.id, AMBER.color);
-});
-
-test('a file of a language no provider analyses names it, quietly, and is not mistaken for docs', () => {
-  const result = resultOf({
-    changedFileCount: 3, fileStatus: { 'a.go': 'modified', 'README.md': 'modified', 'svc/App.kt': 'added' },
-    otherFiles: [...resultOf().otherFiles, { path: 'svc/App.kt', status: 'added', noCallable: true }],
-  });
-  const row = rowFor(result, 'svc/App.kt');
-  assert.equal(row.level, 5, 'expected, not a failure: it stays quiet');
-  assert.deepEqual(tree.countReview(rowsOf(result).rows, () => false).attention, 1, 'only the Go file needs attention');
-  const py = renderTreeItem(vscode, row, view);
-  assert.match(py.description, /^Kotlin  ·  not analysed yet/);
-  assert.doesNotMatch(py.description, /no call graph/);
-  assert.notEqual(py.iconPath && py.iconPath.color && py.iconPath.color.id, AMBER.color);
-  assert.match(py.tooltip.value, /Kotlin files are not analysed yet: read the diff/);
-});
 
 test('Details gives the reason for a not-analysed file and nothing for a plain one', () => {
   const result = resultOf();

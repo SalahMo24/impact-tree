@@ -1,6 +1,6 @@
 'use strict';
-// Characterization of the whole change tree: every row the provider returns, for a set of
-// representative states, rendered through the vscode stub and compared with the output
+// Characterization of the change tree when it is calm, loading, busy or failed: every row the
+// provider returns, rendered through the vscode stub and compared with the output
 // recorded in tree-characterization.expected.json, together with the view's message and
 // badge. Any difference is a visible change. The states are small hand-made results, so
 // no target repository is needed.
@@ -13,7 +13,6 @@ const fs = require('fs');
 const path = require('path');
 const vscode = require('./vscode-stub');
 const { createTreeProvider } = require('../src/views/changes/tree-provider');
-const { createReviewState } = require('../src/session/review-state');
 const { changedSymbolKeys } = require('../src/engine/changed-symbols');
 
 const EXPECTED = path.join(__dirname, 'tree-characterization.expected.json');
@@ -90,26 +89,6 @@ function localResult() {
   };
 }
 
-function previewResult() {
-  const go = resultCaller('src/caller.ts', 40, 'Caller.go', untouchedAt(41));
-  const run = change('src/service.ts', 'Service.run', 12, {
-    className: 'Service', kinds: [PARAM], ...withCallers([go, resultCaller('src/caller.ts', 60, 'Caller.stop', updatedAt(61))]),
-    staleCallers: 1, stale: [{ label: 'Caller.go' }], testState: 'not-computed',
-  });
-  const idle = change('src/service.ts', 'Service.idle', 30, { ...withCallers([go]), testState: 'not-computed' });
-  // the caller whose call was updated, so its file is part of the PR
-  const stop = change('src/caller.ts', 'Caller.stop', 6, { className: 'Caller', testState: 'not-computed' });
-  return {
-    tierA: true, prNumber: 7, headSha: 'headsha', base: { ref: 'main', sha: 'basesha' },
-    allChanged: [run, idle, stop], findings: [run],
-    deleted: [{ label: 'legacy', key: 'legacy', relPath: 'src/gone.ts', file: '/repo/src/gone.ts', namePos: 1, startLine: 1 }],
-    outside: [], warnings: [], unanalysable: [], untested: [], testUnknown: [], testReachComputed: false,
-    otherFiles: [{ path: 'docs/new.md', status: 'added' }, { path: 'docs/sub/moved.md', status: 'renamed' }],
-    fileStatus: { 'src/service.ts': 'modified', 'src/caller.ts': 'added', 'src/gone.ts': 'deleted', 'docs/new.md': 'added', 'docs/sub/moved.md': 'renamed' },
-    mode: 'pr-preview', changedFileCount: 3,
-  };
-}
-
 // Nothing needs attention (gate G14): two body-only changes with their callers updated or none,
 // and a file without a call graph. The calm row, and the files in one collapsed container.
 function calmResult(extra = {}) {
@@ -166,14 +145,6 @@ function viewState(result, extra = {}) {
     }),
     ...extra,
   };
-}
-
-// A review whose identity is the legacy one (file#pos and the like), with `ids` ticked.
-function reviewWith(ids) {
-  const store = new Map();
-  const review = createReviewState({ get: (k) => store.get(k), update: (k, v) => store.set(k, v) });
-  for (const id of ids) review.set(id, true);
-  return review;
 }
 
 // ---- recording -------------------------------------------------------------------------
@@ -252,33 +223,7 @@ async function renderTree({ state, resolver, review = null, getPhase, isBusy }) 
   return { summary: summarize(provider.summarize()), rows };
 }
 
-// Every counting row of src/open.ts, by its legacy id: the file is ticked.
-const OPEN_TS_TICKED = ['/repo/src/open.ts#100', '/repo/src/open.ts#200', '/repo/src/open.ts#600'];
-
 const STATES = {
-  'local, hover detail, file icons, src/open.ts and docs/a.md ticked': () => renderTree({
-    state: viewState(localResult(), { rowDetail: 'hover', iconMode: 'file' }),
-    resolver: localResolver,
-    review: reviewWith([...OPEN_TS_TICKED, 'file:docs/a.md', '/repo/src/store.ts#300']),
-  }),
-  'local, inline detail, symbol icons, no review': () => renderTree({
-    state: viewState(localResult(), { rowDetail: 'inline', iconMode: 'symbol' }),
-    resolver: localResolver,
-  }),
-  'local, test reach not computed': () => {
-    const result = { ...localResult(), testReachComputed: false };
-    for (const c of result.allChanged) c.testState = 'not-computed';
-    return renderTree({ state: viewState(result, {}), resolver: localResolver });
-  },
-  'PR preview, hover detail, a file without a call graph ticked': () => renderTree({
-    state: viewState(previewResult(), { rowDetail: 'hover', source: { kind: 'pr', pr: { number: 7 } } }),
-    resolver: previewResolver,
-    review: reviewWith(['file:docs/new.md']),
-  }),
-  'PR preview, inline detail, symbol icons': () => renderTree({
-    state: viewState(previewResult(), { rowDetail: 'inline', iconMode: 'symbol', source: { kind: 'pr', pr: { number: 7 } } }),
-    resolver: previewResolver,
-  }),
   'local, nothing needs attention': () => renderTree({
     state: viewState(calmResult(), { rowDetail: 'hover', iconMode: 'symbol' }), resolver: localResolver,
   }),

@@ -41,7 +41,8 @@ function typescriptServer(root, { Uri, Range, Position }) {
     const at = (/** @type {number} */ o) => { const before = (text(f) || '').slice(0, o).split('\n'); return new Position(before.length - 1, before[before.length - 1].length); };
     return new Range(at(span.start), at(span.start + span.length));
   };
-  const item = (/** @type {any} */ i) => ({ name: i.name, detail: i.containerName || '', kind: 11, uri: Uri.file(i.file), range: rangeOf(i.file, i.span), selectionRange: rangeOf(i.file, i.selectionSpan) });
+  // Code at the top of a file is called by the file; VS Code's own extension names it so.
+  const item = (/** @type {any} */ i) => ({ name: i.kind === 'module' && path.isAbsolute(i.name) ? path.basename(i.file) : i.name, detail: i.kind === 'module' && path.isAbsolute(i.name) ? path.relative(root, path.dirname(i.file)) : i.containerName || '', kind: 11, uri: Uri.file(i.file), range: rangeOf(i.file, i.span), selectionRange: rangeOf(i.file, i.selectionSpan) });
   return {
     'vscode.prepareCallHierarchy': (uri, position) => {
       const found = start().prepareCallHierarchy(uri.fsPath, offsetOf(uri.fsPath, position));
