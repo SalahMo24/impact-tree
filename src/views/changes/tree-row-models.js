@@ -102,6 +102,11 @@ const INCOMPLETE_REASON_TEXT = {
   'implements-outside-interface': 'a method that shares an interface with code outside this repository, so calls through that interface are not listed',
 };
 
+// The reason of a search that finished within a preview's files (resolver-syntactic.js).
+const PR_FILES_ONLY = 'pr-files-only';
+/** An incomplete search's reason in a reader's words. @param {string} reason */
+const incompleteReasonText = (reason) => (reason === PR_FILES_ONLY ? 'files outside the pull request are not searched' : reason);
+
 /**
  * Why a caller search could not list the callers, as a clause for a sentence.
  * @param {any} change
@@ -111,6 +116,7 @@ function describeUnknownCallers(change) {
   if (change.callerState === 'di') return 'it is built by a DI container, so its callers are not visible';
   const reason = change.callersIncompleteReason;
   if (INCOMPLETE_REASON_TEXT[reason]) return `it is ${INCOMPLETE_REASON_TEXT[reason]}`;
+  if (reason === PR_FILES_ONLY) return incompleteReasonText(reason);
   const codes = Array.isArray(change.callersIncompleteCodes) ? change.callersIncompleteCodes : [];
   // An editor-only producer gives no codes yet (`unclassified`): its text is read, until it does.
   const text = typeof reason === 'string' && (codes.length === 0 || codes.includes('unclassified'));
@@ -629,8 +635,9 @@ function buildCallerRows(classified, { ancestry, reviewParent, changedKeys, rel,
  */
 const buildIncompleteCallersRow = (reason, hasCallers) => ({
   type: 'message', icon: 'warning',
-  label: hasCallers ? 'More callers may be missing' : 'Callers could not be loaded',
-  desc: 'refresh to retry', tooltip: reason,
+  // Nothing failed in a preview's search, and a refresh would search the same files.
+  label: hasCallers ? 'More callers may be missing' : reason === PR_FILES_ONLY ? 'No callers found in the files searched' : 'Callers could not be loaded',
+  desc: reason === PR_FILES_ONLY ? incompleteReasonText(reason) : 'refresh to retry', tooltip: incompleteReasonText(reason),
 });
 
 module.exports = {
@@ -639,5 +646,5 @@ module.exports = {
   buildReachScopeNote, buildPlaceholderRows, buildNoticeRows, PREVIEW_LIMITS_NOTE, previewLimitsNote, NOT_ANALYSED_DESC, notAnalysedText, MODE_LABELS, attentionCountText,
   buildChangeRows, buildDeletedRows, buildFileLeafRows, buildOutsideRows, describeOutsideRanges,
   dropExcludedCallers, collectAncestry, buildCallerRows,
-  buildIncompleteCallersRow,
+  buildIncompleteCallersRow, incompleteReasonText,
 };

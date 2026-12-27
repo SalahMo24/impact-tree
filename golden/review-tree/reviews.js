@@ -11,7 +11,7 @@ const filler = (/** @type {number} */ n) => Array.from({ length: n }, (_, i) => 
 const use = (/** @type {string} */ names, /** @type {string} */ from) => lines(`import { ${names} } from '${from}';`);
 
 /**
- * @typedef {{ base: Record<string, string>, change: Record<string, string|null>, pull?: boolean, beside?: Record<string, string>, settings?: Record<string, any>, then?: Array<[string, any?]> }} Review
+ * @typedef {{ base: Record<string, string>, change: Record<string, string|null>, pull?: boolean, fault?: import('../harness/github').Fault, beside?: Record<string, string>, settings?: Record<string, any>, then?: Array<[string, any?]> }} Review
  *   `beside`: the change is committed on a branch, and these files are left untracked
  *   `then`: what the person does before the rows are read
  */
@@ -222,6 +222,7 @@ const SHAPES_PULL = { ...SHAPES, pull: true };
 
 /** Every repository has a TypeScript project, unless it says where its projects are. @type {Record<string, Review>} */
 const reviews = { BRANCH, TOPLEVEL, RANK, PAIRS, MAKERS, REACH, PARTIAL, CUT, RENAMED, KINDS, SHAPES, SHAPES_PULL, SIGNATURES, BODIES, CONTAINER, FAILING, FILES, ORDER, NAMES, CALLERS, TESTS, PREVIEW,
+  MISSING: { ...PREVIEW, fault: { on: '/contents/src/inside.ts', how: 'http 500' } },
   SPELLED: { ...ORDER, settings: { 'impactTree.rowDetail': 'inline', 'impactTree.iconMode': 'file' } } };
 for (const r of Object.values(reviews)) if (!Object.keys(r.base).some((f) => f.endsWith('tsconfig.json'))) r.base = { ...r.base, 'tsconfig.json': lines('{}') };
 

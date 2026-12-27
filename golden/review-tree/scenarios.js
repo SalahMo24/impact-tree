@@ -19,6 +19,8 @@ const { matches } = require('../harness/expect');
 const RED = 'red ', AMBER = 'amber ';
 const CANNOT = '  Callers could not be loaded | refresh to retry';
 const MORE = '  More callers may be missing | refresh to retry', NO_TESTS = matches(/^ {2}Test reach unknown \| /);
+/** What a preview says below the callers it found. */
+const OUTSIDE = 'More callers may be missing | files outside the pull request are not searched';
 const M = (/** @type {number} */ n) => `m${String(n).padStart(2, '0')}`;
 /** A place in the diff of the review; the menu of a change (its button and its entry) and of a call. */
 const at = (/** @type {string} */ path, /** @type {number} */ line) => ({ path, side: 'RIGHT', line });
@@ -74,8 +76,8 @@ const scenarios = [
       ['middle', 'required param'], ['retyped', 'new throw'], ['both', 'required param, new throw'], ['another', 'new throw']].map(([f, kind]) => `${f} | no callers · ${kind}`), 'renamed | no callers', 'reworded | no callers'],
     hover: { rest: { has: ['optional parameter added'], lacks: ['fail loudly'] }, typed: { has: ['parameter type changed', 'base: `(n: number) => number`', 'head: `(n: 1) => number`'] }, reworded: { has: ['Only the body changed'], lacks: ['throw `'] }, retyped: { has: ["throw `new TypeError('old')`"] }, another: { has: ["throw `new Error('b')`", "throw `new Error('c')`"] } } },
   ...[['VER-15', 'SHAPES', ''], ['VER-16', 'SHAPES_PULL', ' · tests ?']].map(([id, review, tests]) => ({ id, req: 'R-VER-8', name: `a function inside a method, a field and a constant have callers as any function${tests && ', in a preview too'}`, review, under: 's.ts',
-    tree: [['helper | in Host.run', 'Host.run'], ['field | in Host', 'Host.useField'], ['arrow', 'usesArrow']].flatMap(([row, caller]) => [`${RED}${row}${row === 'arrow' ? ' |' : ' ·'} 1 of 1 caller not updated${tests}`, `  ${caller} | not changed · s.ts`, ...(tests ? [NO_TESTS] : [])])
-      .concat([matches(/^amber default \| callers unknown/), CANNOT, ...(tests ? [NO_TESTS] : [])]) })),
+    tree: [['helper | in Host.run', 'Host.run'], ['field | in Host', 'Host.useField'], ['arrow', 'usesArrow']].flatMap(([row, caller]) => [`${RED}${row}${row === 'arrow' ? ' |' : ' ·'} 1 of 1 caller not updated${tests && ` — more may be missing${tests}`}`, `  ${caller} | not changed · s.ts`, ...(tests ? [`  ${OUTSIDE}`, NO_TESTS] : [])])
+      .concat([matches(/^amber default \| callers unknown/), tests ? '  No callers found in the files searched | files outside the pull request are not searched' : CANNOT, ...(tests ? [NO_TESTS] : [])]) })),
   // ---- order
   { id: 'ORD-04', req: 'R-ORD-2', name: 'worse beats more flagged, more flagged beats larger, larger beats the alphabet', review: 'RANK', under: 'Uncommitted (agent)', tree: [
     'z | 6 need attention v',
@@ -172,12 +174,18 @@ const scenarios = [
   { id: 'PRE-01', req: 'R-PRE-1', name: 'a function whose callers are not in the pull request has unknown callers, never none', review: 'PREVIEW', rows: { hidden: matches(/^amber hidden \| callers unknown/), inside: matches(/^inside \| call updated/), 'inside.ts > inside': matches(/^amber inside \| callers unknown/) },
     hover: { hidden: { has: ['its callers could not be found'], lacks: ['Nothing calls it'] }, 'inside.ts > inside': { lacks: ['nothing calls it'] } } },
   { id: 'PRE-02', req: 'R-PRE-1', name: 'its tests are unknown, never missing', review: 'PREVIEW', rows: { hidden: matches(/tests \?/) }, hover: { hidden: { has: ['tests outside it are not searched'], lacks: ['no test'] } } },
+  { id: 'PRE-09', req: 'R-PRE-1', name: 'a skipped caller file leaves the result limited to files searched', review: 'MISSING', under: 'api',
+    tree: ['No callers found in the files searched | files outside the pull request are not searched', matches(/^Test reach unknown/)] },
+  { id: 'PRE-08', req: 'R-PRE-1', name: 'when every caller in the pull request was updated, those outside it are still unknown', review: 'PREVIEW', under: 'api.ts', tree: [
+    `${AMBER}api | callers unknown · tests ?`, '  inside | call updated · inside.ts', `  ${OUTSIDE}`, NO_TESTS,
+    `${AMBER}hidden | callers unknown · tests ?`, '  No callers found in the files searched | files outside the pull request are not searched', NO_TESTS],
+    hover: { api: { has: ['the callers found so far are updated, but more may be missing', 'files outside the pull request are not searched'], lacks: ['Every caller', 'pr-files-only'] }, hidden: { lacks: ['pr-files-only'] } } },
   { id: 'PRE-03', req: 'R-PRE-2', name: 'the row of the review says what a preview cannot see, by language', review: 'PREVIEW', rows: { '#7': matches(/preview/) }, hover: { '#7': { has: ['callers outside this PR and tests are not searched', 'Go callers are from syntax only', 'Python callers are from syntax only', 'dynamic calls', 'check out the PR'] } } },
   { id: 'PRE-04', req: 'R-PRE-2', name: 'Python and Go are read from their text', review: 'PREVIEW', rows: { f: matches(/^amber f \| callers unknown/), main: matches(/^amber main \| callers unknown/), 'main.go > Top-level changes': 'Top-level changes | lines 1–2', 'x.kt': 'x.kt | Kotlin · not analysed yet' },
     hover: { f: { has: ['required parameter changed', 'base: `(n)`', 'head: `(n, m)`', 'no caller was found within the scope searched'] } } },
-  { id: 'PRE-05', req: 'R-PRE-3', name: 'a file renamed and edited in the pull request is compared with its old text', review: 'PARTIAL', rows: { moved: `${RED}moved | 1 of 1 caller not updated · tests ?`, dropped: `${AMBER}dropped | deleted`, 'new.ts': 'new.ts | 2 need attention · 0/3 v' },
+  { id: 'PRE-05', req: 'R-PRE-3', name: 'a file renamed and edited in the pull request is compared with its old text', review: 'PARTIAL', rows: { moved: `${RED}moved | 1 of 1 caller not updated — more may be missing · tests ?`, dropped: `${AMBER}dropped | deleted`, 'new.ts': 'new.ts | 2 need attention · 0/3 v' },
     hover: { moved: { has: ['base: `(n: number) => number`', 'head: `(n: number, to: number) => number`'], letter: 'R' }, 'new.ts': { has: ['renamed'], letter: 'R', tinted: true } } },
-  { id: 'PRE-06', req: 'R-PRE-1', name: 'a test inside the pull request that reaches a change is named', review: 'PARTIAL', under: 'kept', tree: ['t | test · a.test.ts', 'Tested by t'], hover: { kept: { lacks: ['not searched', 'unknown'] } } },
+  { id: 'PRE-06', req: 'R-PRE-1', name: 'a test inside the pull request that reaches a change is named', review: 'PARTIAL', under: 'kept', tree: ['t | test · a.test.ts', OUTSIDE, 'Tested by t'], hover: { kept: { has: ['More callers may be missing'], lacks: ['tests outside it', 'unknown'] } } },
   { id: 'PRE-07', req: 'R-PRE-3', name: 'the same rename committed on a branch reads the same', review: 'RENAMED', rows: { moved: `${RED}moved | 1 of 1 caller not updated`, dropped: `${AMBER}dropped | deleted`, 'new.ts': 'new.ts | 2 need attention · 0/3 v' }, hover: { moved: { letter: 'R' }, 'new.ts': { has: ['renamed'], letter: 'R', tinted: true } } },
   // ---- what a row opens
   { id: 'OPN-01', req: 'R-OPN-1', name: 'a click on a change opens its first line in the diff, on a caller the call', review: 'ORDER', opens: {

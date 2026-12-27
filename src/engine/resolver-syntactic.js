@@ -12,11 +12,13 @@ const { CALLER_CODES } = require('./reason-codes');
 
 /**
  * @param {any} idx
- * @param {{ isTestPath?: (file: string) => boolean, hints?: Map<string, any>, indexCode?: string }} [options]
+ * @param {{ isTestPath?: (file: string) => boolean, hints?: Map<string, any>, indexCode?: string, prFilesOnly?: boolean }} [options]
  *   `indexCode`: the code of the index's incomplete reason when the index gives no
  *   `incompleteCodes` of its own (the PR-files index: `index-incomplete`).
+ *   `prFilesOnly`: the index holds only a pull request's own files, so callers may be missing
+ *   also when some were found.
  */
-function createSyntacticResolver(idx, { isTestPath = () => false, hints = new Map(), indexCode = CALLER_CODES.INDEX_INCOMPLETE } = {}) {
+function createSyntacticResolver(idx, { isTestPath = () => false, hints = new Map(), indexCode = CALLER_CODES.INDEX_INCOMPLETE, prFilesOnly = false } = {}) {
   // Cache: caller answers by target. Owner: this resolver, built for one PR preview and held
   // by the session as `resolverOverride` until another analysis replaces it. Key: target
   // file#position and whether tests were searched; the index and the hints are immutable,
@@ -86,11 +88,12 @@ function createSyntacticResolver(idx, { isTestPath = () => false, hints = new Ma
     /** @returns {Promise<import('./caller-contract').CallerState>} */
     async callerState(file, pos, { isConstructor = false } = {}) {
       const { callers, ...coverage } = await incomingWithStatus(file, pos);
-      if (callers.length) return { state: 'resolved', callers, ...coverage };
-      // Outside a checkout we cannot distinguish "nothing calls this" from "the
-      // caller is in a file the PR does not touch", so never claim the former: a
-      // finished search of the PR files is still an incomplete one.
-      const scoped = coverage.complete ? { complete: false, reason: 'pr-files-only', codes: [CALLER_CODES.PR_FILES_ONLY] } : coverage;
+      // Outside a checkout a caller may be in a file the PR does not touch, so a finished
+      // search of the PR files is still an incomplete one: neither "nothing calls this" nor
+      // "these are all its callers" can be said.
+      const scoped = coverage.complete && (prFilesOnly || !callers.length)
+        ? { complete: false, reason: 'pr-files-only', codes: [CALLER_CODES.PR_FILES_ONLY] } : coverage;
+      if (callers.length) return { state: 'resolved', callers, ...scoped };
       return { state: isConstructor ? 'di' : 'unknown', callers: [], ...scoped };
     },
     stats: () => ({ ...stats, indexedFiles: idx.size }),

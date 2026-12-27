@@ -45,15 +45,14 @@ could have found a caller.
 **Tests, previews, settings**
 - **R-TST-1** Before the tests are searched nothing reads as untested; the hover says they were not searched and how to.
 - **R-TST-2** After it, a change says which test reaches it, how far none was found, or that it is not known.
-- **R-PRE-1** In a preview, callers and tests that were not found are unknown, never none.
+- **R-PRE-1** In a preview, callers and tests that were not found are unknown, never none, and callers that were found are never all of them.
+  If a file could not be read, an empty search describes only the files searched.
 - **R-PRE-3** A file renamed and edited is compared with its old text, in a preview and in a local review.
 - **R-PRE-2** The row of the review says what a preview cannot see, for each language read from its text.
 - **R-OPN-1** A click opens what the row is about: the diff at a change, the call of a caller, a deleted file as it was. Callers can be commented on; a change can list its callers.
 - **R-SET-1** `rowDetail: inline` adds what changed to the row. With file icons a flagged row keeps its colour.
 
 Not proven here:
-- A preview that finds a caller says "all callers updated" though callers outside the pull request were
-  not searched. That breaks the rule above and is a defect; no scenario promises those words.
 - A signature whose only callers are tests that were not updated says "all callers updated" (a defect).
 - Without a tsconfig.json, one call in a constructor is counted as two callers (a defect).
 - A call at the top of a file is named by folder and file joined with a dot (`src/c.top.ts`, a defect).

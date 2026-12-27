@@ -330,7 +330,7 @@ async function prepareSyntactic(ctx) {
             name: c.isConstructor ? 'constructor' : c.simpleName,
           });
         }
-        unit.resolver = createSyntacticResolver(idx, { isTestPath: (/** @type {string} */ file) => isTestFile(ctx.repo, file), hints });
+        unit.resolver = createSyntacticResolver(idx, { isTestPath: (/** @type {string} */ file) => isTestFile(ctx.repo, file), hints, prFilesOnly: true });
       },
     },
   };
