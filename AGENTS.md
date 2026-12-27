@@ -7,6 +7,15 @@ for each changed function it lists the callers and walks impact paths up to entr
 Mechanical work is a command, not something to do by hand: checks, test runs, oracle runs, the
 UI driver, worktree setup and PR links all live in [docs/agents/commands.md](docs/agents/commands.md).
 
+**This repository is public.** Keep secrets, personal details, local paths, machine identifiers
+and names of local test repositories out of tracked files, commit messages, issues, PRs and
+comments. Use placeholders such as `<clone>` and redact logs and screenshots before sharing.
+
+**Never run heavy local checks in parallel.** Run only one at a time across all worktrees and
+agents sharing a machine. This includes full and quick test suites, baseline comparisons, oracles,
+builds and checks triggered by Git hooks. Wait for the running command to exit before starting
+another or retrying it. A tool timeout does not mean the command stopped.
+
 Read the file that matches what you are about to do:
 
 | When you… | Read |
