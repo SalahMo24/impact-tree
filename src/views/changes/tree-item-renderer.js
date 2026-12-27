@@ -16,7 +16,7 @@ const { unsupportedLanguageOf } = require('../../languages/index');
 // after the attention count on a file row, after the state on a change row.
 const path = require('path');
 const {
-  CALL_STATE, LEVEL_TONES, NOT_ANALYSED_DESC, notAnalysedText, attentionCountText, CHANGED_ELSEWHERE_TONE, toneOf, classifyChangeVerdict, classifyDeletedVerdict,
+  CALL_STATE, LEVEL_TONES, NOT_ANALYSED_DESC, notAnalysedText, attentionCountText, CHANGED_ELSEWHERE_TONE, toneOf, classifyChangeVerdict, classifyDeletedVerdict, incompleteReasonText,
 } = require('./tree-row-models');
 const { needsAttention, collectCountingRows, NO_AGENT_ATTENTION } = require('./review-tree-model');
 const { describeCard, describeOthers } = require('./card-order');
@@ -387,7 +387,7 @@ function buildChangeTooltipLines(n, st, kinds) {
     ...(n.reachReason ? ['', `_test reachability unknown: ${n.reachReason}_`] : []),
     ...(n.scopeNote ? ['', `_${n.scopeNote}_`] : []),
     ...(n.notSearched ? ['', `_${n.notSearched}_`] : []),
-    ...(f.callersComplete === false && f.callersIncompleteReason ? ['', `_caller search incomplete: ${f.callersIncompleteReason}_`] : []),
+    ...(f.callersComplete === false && f.callersIncompleteReason ? ['', `_caller search incomplete: ${incompleteReasonText(f.callersIncompleteReason)}_`] : []),
     ...(kinds.length ? ['', `**${kinds.join(', ')}**`] : []),
     '',
     `\`${f.relPath}:${f.startLine}\`  ·  component \`${f.component}\``,
