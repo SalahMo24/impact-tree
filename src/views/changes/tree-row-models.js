@@ -636,7 +636,7 @@ function buildCallerRows(classified, { ancestry, reviewParent, changedKeys, rel,
 const buildIncompleteCallersRow = (reason, hasCallers) => ({
   type: 'message', icon: 'warning',
   // Nothing failed in a preview's search, and a refresh would search the same files.
-  label: hasCallers ? 'More callers may be missing' : reason === PR_FILES_ONLY ? 'No callers in this pull request' : 'Callers could not be loaded',
+  label: hasCallers ? 'More callers may be missing' : reason === PR_FILES_ONLY ? 'No callers found in the files searched' : 'Callers could not be loaded',
   desc: reason === PR_FILES_ONLY ? incompleteReasonText(reason) : 'refresh to retry', tooltip: incompleteReasonText(reason),
 });
 
