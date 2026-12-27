@@ -23,7 +23,7 @@ could have found a caller.
 - **R-VER-7** Every kind of change to what a function takes, returns or throws is named. A parameter that only
   got another name, and an error that only got another message, are changes inside the function.
 - **R-VER-9** When every caller found moved but the function is also handed on without being called, the row is
-  amber: others may call it. A type, a `typeof` check, a comment, a tag or an export hands it to nobody.
+  amber: others may call it. This includes destructuring defaults and callbacks in tests. A type, a `typeof` check, a comment, a tag or an export hands it to nobody.
 - **R-VER-8** Functions inside methods, class fields and constants are followed like any other.
 
 **Order**
@@ -42,6 +42,7 @@ could have found a caller.
 - **R-CAL-1** Callers are in order of path, then name. Several in one file are one row with the worst state among them. A caller already above is not opened again.
 - **R-CAL-2** Tests that call a function are shown as tests and are not counted as callers left alone. When
   some of them were not updated the row says how many, never that all callers were updated.
+  Incomplete searches still count unchanged tests among the callers found.
 - **R-CAL-3** A caller edited elsewhere than at the call, or at only some of its calls, is amber and says so.
 - **R-CAL-4** A review of commits does not show callers in files git does not know.
 

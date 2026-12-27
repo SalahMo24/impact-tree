@@ -162,27 +162,36 @@ function classifyRiskyVerdict(change, risky) {
   const what = `The ${risky.map((k) => k.label).join(', ')}`;
   // Results from before `callersComplete` existed have no such field and read as complete.
   const mayBeMissing = change.callersComplete === false;
-  if (stale > 0) {
-    const of = `${stale} of ${n} caller${n === 1 ? '' : 's'}`;
-    const nearby = change.staleChangedElsewhere || 0;
-    return { level: 0, text: `${of} not updated${nearby ? ` (${nearby} edited nearby)` : ''}${mayBeMissing ? ' — more may be missing' : ''}`,
-      sentence: `${what}, and ${of} ${stale === 1 ? 'was' : 'were'} not changed on the call line. Check that ${stale === 1 ? 'it still works' : 'they still work'}.${mayBeMissing ? ' More callers may be missing.' : ''}` };
-  }
-  if (mayBeMissing || !callersKnown(change)) {
-    const found = change.callerState === 'resolved';
-    return { level: 1, text: change.callerState === 'di' ? 'DI-constructed' : 'callers unknown',
-      sentence: `${what}, ${found ? 'and the callers found so far are updated, but more may be missing' : 'but its callers could not be found'}: ${describeUnknownCallers(change)}. Check its users by hand.` };
-  }
-  const none = change.callerState === 'none';
-  // Tests are not counted as callers left alone, but "all updated" is not said over them.
   const tests = (change.callers ?? []).filter((/** @type {any} */ c) => c.test);
   const leftTests = tests.filter((/** @type {any} */ c) => c.callState !== 'updated-at-call');
   const left = leftTests.length;
+  const testCount = `${left} of ${tests.length} test${tests.length === 1 ? '' : 's'}`;
+  const names = leftTests.slice(0, 3).map((/** @type {any} */ c) => c.label).join(', ');
+  const detail = `${testCount} ${left === 1 ? 'was' : 'were'} not changed on the call line: ${names}${left > 3 ? ` and ${left - 3} more` : ''}.`;
+  // The analysis counts stale production callers only. Use the same group for the denominator.
+  if (stale > 0) {
+    const production = n - tests.length;
+    const of = `${stale} of ${production} caller${production === 1 ? '' : 's'}`;
+    const nearby = change.staleChangedElsewhere || 0;
+    const status = `${of} not updated${nearby ? ` (${nearby} edited nearby)` : ''}`;
+    return { level: 0, text: `${status}${left ? `, ${testCount} not updated` : ''}${mayBeMissing ? ' — more may be missing' : ''}`,
+      sentence: `${what}, and ${of} ${stale === 1 ? 'was' : 'were'} not changed on the call line. Check that ${stale === 1 ? 'it still works' : 'they still work'}.${left ? ` ${detail}` : ''}${mayBeMissing ? ' More callers may be missing.' : ''}` };
+  }
+  const incomplete = mayBeMissing || !callersKnown(change);
+  const none = change.callerState === 'none';
   if (left) {
-    const of = `${left} of ${tests.length} test${tests.length === 1 ? '' : 's'}`;
+    if (incomplete) {
+      return { level: 1, text: `callers unknown, ${testCount} not updated`,
+        sentence: `${what}. Among the callers found, ${detail} More callers may be missing: ${describeUnknownCallers(change)}. Check its users by hand.` };
+    }
     const only = tests.length === n;
-    return { level: 2, testsLeft: true, text: `${only ? '' : 'callers updated, '}${of} not updated`,
-      sentence: `${what}. ${only ? 'Only tests call it' : 'Every caller outside the tests was updated on the call line'}, and ${of} ${left === 1 ? 'was' : 'were'} not changed on the call line: ${leftTests.slice(0, 3).map((/** @type {any} */ c) => c.label).join(', ')}${left > 3 ? ` and ${left - 3} more` : ''}. Check that ${left === 1 ? 'it still passes' : 'they still pass'}.` };
+    return { level: 2, testsLeft: true, text: `${only ? '' : 'callers updated, '}${testCount} not updated`,
+      sentence: `${what}. ${only ? 'Only tests call it' : 'Every caller outside the tests was updated on the call line'}, and ${detail} Check that ${left === 1 ? 'it still passes' : 'they still pass'}.` };
+  }
+  if (incomplete) {
+    const found = change.callerState === 'resolved';
+    return { level: 1, text: change.callerState === 'di' ? 'DI-constructed' : 'callers unknown',
+      sentence: `${what}, ${found ? 'and the callers found so far are updated, but more may be missing' : 'but its callers could not be found'}: ${describeUnknownCallers(change)}. Check its users by hand.` };
   }
   return { level: 2, text: none ? 'no callers' : 'all callers updated',
     sentence: `${what}. ${none ? 'Nothing calls it in the code searched.' : 'Every caller was updated on the call line.'}` };

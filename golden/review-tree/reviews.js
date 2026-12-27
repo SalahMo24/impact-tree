@@ -241,8 +241,21 @@ const TESTED = {
   change: { 'src/api.ts': risky('tested', 'half', 'moved', 'both'), 'src/uses.ts': use('both', './api') + fn('user', 'both(n, 1)'), 'test/api.test.ts': checks(', 1') },
 };
 
+/** Imports bind names, but a default in the binding can pass a local function on. */
+const callbacks = (/** @type {string} */ to) => lines(
+  'export async function load() {', '  const { run = fallback } = await import("./plugin");', '  return run(1);', '}',
+  'const { run = backup } = require("./plugin");', 'run(1);', 'export const callbacks = [mixed];',
+  ...['fallback', 'backup', 'mixed', 'viaTest'].map((f) => fn('use_' + f, `${f}(n${to})`)));
+const callbackNames = ['fallback', 'backup', 'mixed', 'viaTest'];
+const MIXED = {
+  base: { 'src/api.ts': plain(...callbackNames) + callbacks(''), 'src/plugin.ts': lines('export const run = undefined;'),
+    'test/api.test.ts': use('mixed, viaTest', '../src/api') + fn('untouched', 'mixed(n)') + lines('const list = [viaTest];', 'list[0](1);') },
+  change: { 'src/api.ts': risky(...callbackNames) + callbacks(', 2') },
+};
+
 /** Every repository has a TypeScript project, unless it says where its projects are. @type {Record<string, Review>} */
 const reviews = { BRANCH, TOPLEVEL, RANK, PAIRS, MAKERS, REACH, PARTIAL, CUT, RENAMED, KINDS, VALUES, TESTED, SHAPES, SHAPES_PULL, SIGNATURES, BODIES, CONTAINER, FAILING, FILES, ORDER, NAMES, CALLERS, TESTS, PREVIEW,
+  MIXED, TESTED_PULL: { ...TESTED, pull: true },
   MISSING: { ...PREVIEW, fault: { on: '/contents/src/inside.ts', how: 'http 500' } },
   SPELLED: { ...ORDER, settings: { 'impactTree.rowDetail': 'inline', 'impactTree.iconMode': 'file' } } };
 for (const r of Object.values(reviews)) if (!Object.keys(r.base).some((f) => f.endsWith('tsconfig.json'))) r.base = { ...r.base, 'tsconfig.json': lines('{}') };

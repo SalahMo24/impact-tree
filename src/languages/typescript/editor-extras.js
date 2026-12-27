@@ -225,7 +225,7 @@ function createTypescriptEditorExtras({ ts, services, repoRoot, trace, filterInh
       const unlisted = (/** @type {string} */ why) => ({ reason: `its references could not be listed: ${why}`, codes: [CALLER_CODES.QUERY_FAILED] });
       try {
         const refs = await services.references(headDoc(file), pos);
-        return Array.isArray(refs) ? findValueUse(ts, refs, { isTestPath, readText: jsxProviders.readText, skipFile }) : unlisted('no answer');
+        return Array.isArray(refs) ? findValueUse(ts, refs, { readText: jsxProviders.readText, skipFile }) : unlisted('no answer');
       } catch (e) { return unlisted(e instanceof Error ? e.message : String(e)); }
     },
     async unseenUsers(file, pos) {

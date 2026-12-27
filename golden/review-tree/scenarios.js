@@ -65,6 +65,16 @@ const scenarios = [
     tested: 'tested | 1 of 1 test not updated', half: 'half | 1 of 2 tests not updated', moved: 'moved | all callers updated', both: 'both | callers updated, 1 of 1 test not updated' }, hover: {
     tested: { has: ['Only tests call it, and 1 of 1 test was not changed on the call line', 'it still passes'], lacks: ['Every caller'] },
     both: { has: ['Every caller outside the tests was updated', '1 of 1 test was not changed'], lacks: ['Only tests'] }, half: { has: ['1 of 2 tests', 'line: t3.'] }, moved: { has: ['Every caller was updated on the call line'] } } },
+  { id: 'VER-20', req: 'R-VER-9', name: 'fallbacks in dynamic imports and require calls are value uses', review: 'MIXED',
+    rows: { fallback: 'amber fallback | callers unknown', backup: 'amber backup | callers unknown' } },
+  { id: 'VER-21', req: 'R-CAL-2', name: 'incomplete coverage still reports the untouched test', review: 'MIXED',
+    rows: { mixed: matches(/^amber mixed .*1 of 1 test not updated/) },
+    hover: { mixed: { has: ['untouched', PASSED], lacks: ['callers found so far are updated'] } } },
+  { id: 'VER-22', req: 'R-CAL-2', name: 'a preview counts the unchanged test among those it found', review: 'TESTED_PULL',
+    rows: { half: matches(/^amber half .*1 of 2 tests not updated/) },
+    hover: { half: { has: ['t3', 'files outside the pull request'], lacks: ['callers found so far are updated'] } } },
+  { id: 'VER-23', req: 'R-VER-9', name: 'a callback in a test can hide a call too', review: 'MIXED',
+    rows: { viaTest: 'amber viaTest | callers unknown' } },
   // ---- verdicts: only the inside changed
   { id: 'VER-08', req: 'R-VER-4', name: 'a change inside a function counts its callers and is not flagged for them', review: 'BODIES', under: 'api.ts', tree: [
     `${AMBER}unused | callers unknown`, VALUE_ONLY,
@@ -151,8 +161,8 @@ const scenarios = [
     `${AMBER}part | changed, but not at the call · part.ts · 2 call sites`,
     `${AMBER}worst.ts | changed, but not at the call · 2 callers · 2 call sites`, `  ${AMBER}beside | changed, but not at the call · worst.ts`, '  done | call updated · worst.ts',
     'core.test.ts | test · 2 callers · 2 call sites', '  check1 | test · core.test.ts', '  check2 | test · core.test.ts', 'check3 | test · one.test.ts'] },
-  { id: 'CAL-02', req: 'R-CAL-2', name: 'tests that call it do not count as callers left alone, and nearby edits are counted', review: 'CALLERS', rows: { core: `${RED}core | 5 of 9 callers not updated (2 edited nearby)` },
-    hover: { core: { has: ['- mid', '- zed', '- abe', '- part', '- beside', '2 of them were edited'], lacks: ['check1', '- done'] } } },
+  { id: 'CAL-02', req: 'R-CAL-2', name: 'tests that call it do not count as callers left alone, and nearby edits are counted', review: 'CALLERS', rows: { core: `${RED}core | 5 of 6 callers not updated (2 edited nearby), 3 of 3 tests not updated` },
+    hover: { core: { has: ['- mid', '- zed', '- abe', '- part', '- beside', '2 of them were edited', '3 of 3 tests', 'check1'], lacks: ['- check1', '- done'] } } },
   { id: 'CAL-03', req: 'R-CAL-1', name: 'a caller that calls itself back ends there', review: 'CALLERS', under: 'loop', tree: ['loop2 | not changed · core.ts', '  loop | already shown above'], hover: { 'loop2 > loop': { has: ['already shown'] } } },
   { id: 'CAL-04', req: 'R-CAL-3', name: 'the hover of a caller says where it is and how many of its calls moved', review: 'CALLERS', hover: {
     part: { has: ['src/part.ts', '2 call sites', '1 of 2 call sites updated', 'not on the line that calls', 'may still need updating'] }, beside: { has: ['src/worst.ts', '1 call site', 'may still need updating'], lacks: ['call sites updated'] },

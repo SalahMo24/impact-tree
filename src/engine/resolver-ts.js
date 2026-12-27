@@ -404,7 +404,7 @@ function createTsResolver(ts, componentDir, { tsconfig = 'tsconfig.json', testTs
     async valueUse(file, pos, skipFile) {
       const { refs, failed } = referencesOf(file, pos);
       if (failed) return { reason: 'its references could not be listed', codes: [CALLER_CODES.QUERY_FAILED] };
-      return findValueUse(ts, refs, { isTestPath: isTest, skipFile, readText: (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return null; } } });
+      return findValueUse(ts, refs, { skipFile, readText: (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return null; } } });
     },
     stats: () => stats,
     program: () => services[0].getProgram(),
