@@ -28,4 +28,9 @@ Read the file that matches what you are about to do:
 | write or review code | [docs/CODING_STYLE.md](docs/CODING_STYLE.md) |
 | work on a language's analysis | [docs/MULTI_LANGUAGE_PLAN.md](docs/MULTI_LANGUAGE_PLAN.md) |
 
-A new worktree: run `npm run setup` first. Before you report a task done: `npm run check`.
+Run `npm run setup` first in a new worktree.
+
+**Markdown-only changes:** Do not run local test suites. Verify that the entire change contains
+only Markdown files, then run `git diff --check origin/main` and `npm run -s check:public -- origin/main`.
+Use `--no-verify` on commit and push to skip the heavy hooks and mention this in your report.
+For other changes, run `npm run check` before reporting the task done.
